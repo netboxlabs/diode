@@ -56,6 +56,19 @@ func startMigratedPostgres(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+// insertWithStats inserts ingestion logs from rows (external_id,
+// object_type) and their stats rows in state APPLIED (3), in one statement.
+// The counter triggers fire on the ingestion_logs_stats insert; deleting an
+// ingestion log cascades to its stats row and fires the delete trigger.
+func insertWithStats(rows string) string {
+	return `WITH il AS (
+		INSERT INTO ingestion_logs (external_id, object_type) ` + rows + `
+		RETURNING id, object_type, ingestion_ts
+	)
+	INSERT INTO ingestion_logs_stats (ingestion_log_id, state, object_type, ingestion_ts)
+	SELECT id, 3, object_type, ingestion_ts FROM il`
+}
+
 // A DELETE whose rows span several (state, object_type) counter cells must
 // not deadlock with an INSERT that spans the same cells. Both triggers have
 // to lock counter cells in (state, object_type) order.
@@ -82,7 +95,7 @@ func TestStateCountsDeleteTriggerLocksCellsInOrder(t *testing.T) {
 	// dcim.site, ipam.ipaddress, ipam.prefix, ipam.vlan.
 	objectTypes := []string{"ipam.vlan", "dcim.site", "ipam.prefix", "dcim.interface", "ipam.ipaddress", "dcim.device"}
 	for _, objectType := range objectTypes {
-		_, err := pool.Exec(ctx, `INSERT INTO ingestion_logs (external_id, object_type, state) VALUES ($1, $1, 3)`, objectType)
+		_, err := pool.Exec(ctx, insertWithStats(`VALUES ($1, $1)`), objectType)
 		require.NoError(t, err)
 	}
 
@@ -98,13 +111,12 @@ func TestStateCountsDeleteTriggerLocksCellsInOrder(t *testing.T) {
 	holder, err := pool.Begin(ctx)
 	require.NoError(t, err)
 	defer func() { _ = holder.Rollback(ctx) }()
-	_, err = holder.Exec(ctx, `INSERT INTO ingestion_logs (external_id, object_type, state) VALUES ('held', 'dcim.site', 3)`)
+	_, err = holder.Exec(ctx, insertWithStats(`VALUES ('held', 'dcim.site')`))
 	require.NoError(t, err)
 
 	writerDone := make(chan error, 1)
 	go func() {
-		_, err := pool.Exec(ctx, `INSERT INTO ingestion_logs (external_id, object_type, state)
-			SELECT 'next-' || ot, ot, 3 FROM unnest($1::text[]) ot`, objectTypes)
+		_, err := pool.Exec(ctx, insertWithStats(`SELECT 'next-' || ot, ot FROM unnest($1::text[]) ot`), objectTypes)
 		writerDone <- err
 	}()
 	waitForBlocked(1, "the writer never blocked on the held counter cell")
