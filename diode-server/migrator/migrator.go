@@ -10,6 +10,14 @@ import (
 
 	"github.com/pressly/goose/v3"
 	goosedb "github.com/pressly/goose/v3/database"
+	"github.com/pressly/goose/v3/lock"
+)
+
+// Concurrent runs on Postgres wait for each other this long (period of 5s,
+// 720 tries), enough for a long data migration on a large database.
+const (
+	lockRetryPeriodSeconds = 5
+	lockRetryAttempts      = 720
 )
 
 // Operation is the type of migration operation
@@ -39,7 +47,18 @@ func NewMigrator(logger *slog.Logger, dialect string, db *sql.DB, migrationsPath
 	if err != nil {
 		return nil, fmt.Errorf("failed to create migration store: %w", err)
 	}
-	provider, err := goose.NewProvider("", db, migrationsFS, goose.WithStore(store))
+	opts := []goose.ProviderOption{goose.WithStore(store)}
+	if goose.Dialect(dialect) == goose.DialectPostgres {
+		// Replicas that start together run migrations one at a time: each
+		// takes a session-level advisory lock, so a second run waits and
+		// then finds the migrations applied instead of running them again.
+		locker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(lockRetryPeriodSeconds, lockRetryAttempts))
+		if err != nil {
+			return nil, fmt.Errorf("failed to create migration session locker: %w", err)
+		}
+		opts = append(opts, goose.WithSessionLocker(locker))
+	}
+	provider, err := goose.NewProvider("", db, migrationsFS, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create migration provider: %w", err)
 	}
