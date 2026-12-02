@@ -3,7 +3,6 @@ package reconciler
 import (
 	"context"
 	"log/slog"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -276,12 +275,7 @@ func (p *AutoApplyProcessor) processBatch(ctx context.Context, batch []ops.Queue
 	}
 
 	results := p.ops.BulkPlanApply(ctx, batch, branchID)
-	if slices.ContainsFunc(results, func(r ops.BulkPlanApplyResult) bool { return isBranchUnavailable(r.PlanErr) }) {
-		// NetBox rejected the branch the cache still holds as usable.
-		if _, err := p.ops.RefreshDefaultBranch(ctx); err != nil {
-			p.logger.Warn("failed to request a default branch refresh", "error", err)
-		}
-	}
+	refreshIfBranchRejected(ctx, p.ops, p.logger, results, func(r ops.BulkPlanApplyResult) error { return r.PlanErr })
 
 	for i, result := range results {
 		item := batch[i]

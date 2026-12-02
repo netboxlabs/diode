@@ -319,12 +319,7 @@ func (p *IngestionLogProcessor) processBatch(ctx context.Context, batch []ops.Qu
 	}
 
 	results := p.ops.BulkPlan(ctx, batch, branchID)
-	if slices.ContainsFunc(results, func(r ops.BulkGenerateChangeSetResult) bool { return isBranchUnavailable(r.Err) }) {
-		// NetBox rejected the branch the cache still holds as usable.
-		if _, err := p.ops.RefreshDefaultBranch(ctx); err != nil {
-			p.logger.Warn("failed to request a default branch refresh", "error", err)
-		}
-	}
+	refreshIfBranchRejected(ctx, p.ops, p.logger, results, func(r ops.BulkGenerateChangeSetResult) error { return r.Err })
 
 	var matched []ops.QueuedIngestionLog
 	for i, result := range results {
@@ -360,6 +355,7 @@ func (p *IngestionLogProcessor) processBatch(ctx context.Context, batch []ops.Qu
 	// policy never approved. Accepted until an apply-only endpoint (no
 	// re-plan) exists in the netbox plugin.
 	applyResults := p.ops.BulkPlanApply(ctx, matched, branchID)
+	refreshIfBranchRejected(ctx, p.ops, p.logger, applyResults, func(r ops.BulkPlanApplyResult) error { return r.PlanErr })
 	for i, applyResult := range applyResults {
 		item := matched[i]
 		metricsCtx := p.metricsContext(ctx, item)
@@ -375,6 +371,18 @@ func (p *IngestionLogProcessor) processBatch(ctx context.Context, batch []ops.Qu
 		case applyResult.ChangeSet != nil && len(applyResult.ChangeSet.Changes) > 0:
 			p.metrics.RecordChangeSetApply(metricsCtx, true, int64(len(applyResult.ChangeSet.Changes)))
 		}
+	}
+}
+
+// refreshIfBranchRejected requests an early default branch refresh when NetBox
+// rejected the branch for any result: the cache still holds it as usable, and
+// the processors only hold off once a refresh sees it is not.
+func refreshIfBranchRejected[T any](ctx context.Context, o IngestionProcessorOps, logger *slog.Logger, results []T, planErr func(T) error) {
+	if !slices.ContainsFunc(results, func(r T) bool { return isBranchUnavailable(planErr(r)) }) {
+		return
+	}
+	if _, err := o.RefreshDefaultBranch(ctx); err != nil {
+		logger.Warn("failed to request a default branch refresh", "error", err)
 	}
 }
 

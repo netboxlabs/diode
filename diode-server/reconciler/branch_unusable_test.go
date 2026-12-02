@@ -185,3 +185,31 @@ func TestOpsBranchRefresherRecordsReadiness(t *testing.T) {
 		})
 	}
 }
+
+// The auto-apply policy re-plans server-side, so NetBox can reject the branch
+// on that call too.
+func TestIngestionLogProcessor_AutoApplyBranchRejectionRefreshesDefaultBranch(t *testing.T) {
+	repo := mocks.NewRepository(t)
+	mockOps := mocks.NewIngestionProcessorOps(t)
+	mockMetrics := mocks.NewMetrics(t)
+
+	item := ops.QueuedIngestionLog{ID: 1, IngestionLog: &pb.IngestionLog{Id: "log-1"}}
+	cs := &changeset.ChangeSet{Changes: []changeset.Change{{ChangeType: changeset.ChangeTypeCreate, ObjectType: "dcim.site"}}}
+	rejected := changeset.NewError("bulk plan-apply failed", diodeErrors.ErrCodeBranchUnavailable, []byte("Selected branch is not ready."))
+
+	mockOps.On("HasBranchLoaded").Return(true)
+	mockOps.On("DefaultBranch", mock.Anything).Return(&netboxdiodeplugin.Branch{ID: "abc123", Status: netboxdiodeplugin.BranchStatusReady}, nil)
+	repo.On("ClaimQueuedIngestionLogs", mock.Anything, mock.Anything).Return([]ops.QueuedIngestionLog{item}, nil).Once()
+	repo.On("ClaimQueuedIngestionLogs", mock.Anything, mock.Anything).Return([]ops.QueuedIngestionLog{}, nil)
+	mockOps.On("BulkPlan", mock.Anything, mock.Anything, "abc123").Return([]ops.BulkGenerateChangeSetResult{{IngestionLogID: 1, ChangeSetID: int32Ptr(10), ChangeSet: cs}})
+	mockOps.On("BulkPlanApply", mock.Anything, mock.Anything, "abc123").Return([]ops.BulkPlanApplyResult{{IngestionLogID: 1, PlanErr: rejected}})
+	mockOps.On("RefreshDefaultBranch", mock.Anything).Return((*netboxdiodeplugin.Branch)(nil), nil)
+	mockMetrics.On("RecordChangeSetCreate", mock.Anything, true, int64(1))
+	mockMetrics.On("RecordChangeSetApply", mock.Anything, false, int64(0))
+
+	policy := reconciler.AutoApplyPolicy(func(_ *pb.IngestionLog, _ *changeset.ChangeSet) bool { return true })
+	p := reconciler.NewIngestionLogProcessor(newIngestionLogProcessorTestLogger(), reconciler.Config{}, repo, mockOps, mockMetrics, nil, reconciler.WithAutoApplyPolicy(policy))
+	runBriefly(t, p.Start)
+
+	mockOps.AssertCalled(t, "RefreshDefaultBranch", mock.Anything)
+}
