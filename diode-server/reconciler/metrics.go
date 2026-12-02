@@ -61,6 +61,13 @@ var ReconcilerMetricDefinitions = map[string]otel.MetricDefinition{
 		Description: "Total number of changes applied",
 		Attributes:  []string{},
 	},
+	"defaultbranch.ready": {
+		Name:        "default_branch_ready",
+		Type:        otel.Gauge,
+		Unit:        otel.Dimensionless,
+		Description: "1 when plans can run on the default branch (none set, or set and ready), 0 when it is missing or not ready",
+		Attributes:  []string{},
+	},
 	"graph.upsert.duration": {
 		Name:        "graph_upsert_duration_seconds",
 		Type:        otel.Histogram,
@@ -175,6 +182,15 @@ func (r *MetricRecorder) RecordChangeSetApply(ctx context.Context, success bool,
 		changeAttrs := telemetry.GetAttributesFromContext(ctx, r.contextAttributeKeys...)
 		r.mr.RecordCounter(ctx, "change.apply", changes, changeAttrs...)
 	}
+}
+
+// SetDefaultBranchReady records whether plans can run on the default branch
+func (r *MetricRecorder) SetDefaultBranchReady(ctx context.Context, ready bool) {
+	var value int64
+	if ready {
+		value = 1
+	}
+	r.mr.SetGauge(ctx, "defaultbranch.ready", value)
 }
 
 // RecordGraphUpsert records the duration of a graph entity upsert

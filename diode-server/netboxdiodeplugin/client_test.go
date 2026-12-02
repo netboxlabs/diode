@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	diodeErrors "github.com/netboxlabs/diode/diode-server/errors"
 	"github.com/netboxlabs/diode/diode-server/netboxdiodeplugin"
 	"github.com/netboxlabs/diode/diode-server/reconciler/changeset"
 )
@@ -258,6 +259,40 @@ func TestGetDefaultBranch(t *testing.T) {
 			expectedBranch: &netboxdiodeplugin.Branch{
 				ID:   "abc123",
 				Name: "dev-branch",
+			},
+			shouldError: false,
+		},
+		{
+			name:                      "branch with status",
+			baseURL:                   "http://",
+			diodeAuthTokenURL:         "http://diode-auth:8000/diode/auth/token",
+			diodeToNetBoxClientID:     "test",
+			diodeToNetBoxClientSecret: "test",
+			mockServerResponse:        `{"branch": {"id": "abc123", "name": "dev-branch", "status": "merged"}}`,
+			mockStatusCode:            http.StatusOK,
+			rateLimiterRPS:            1,
+			rateLimiterBurst:          1,
+			maxRetries:                3,
+			expectedBranch: &netboxdiodeplugin.Branch{
+				ID:     "abc123",
+				Name:   "dev-branch",
+				Status: "merged",
+			},
+			shouldError: false,
+		},
+		{
+			name:                      "missing default branch",
+			baseURL:                   "http://",
+			diodeAuthTokenURL:         "http://diode-auth:8000/diode/auth/token",
+			diodeToNetBoxClientID:     "test",
+			diodeToNetBoxClientSecret: "test",
+			mockServerResponse:        `{"branch": {"id": null, "name": null, "status": "missing"}}`,
+			mockStatusCode:            http.StatusOK,
+			rateLimiterRPS:            1,
+			rateLimiterBurst:          1,
+			maxRetries:                3,
+			expectedBranch: &netboxdiodeplugin.Branch{
+				Status: netboxdiodeplugin.BranchStatusMissing,
 			},
 			shouldError: false,
 		},
@@ -551,24 +586,32 @@ func newMockOAuth2Server(authTokenURL string, requiredParams map[string]string, 
 // plain-text body. The error must still marshal, so that the reconciler can
 // store it on the ingestion log.
 func TestBulkPlanErrorBodyIsStored(t *testing.T) {
+	// The netbox-branching bodies are pinned here: a change to either text
+	// silently drops the branch error code back to the generic one.
 	tests := []struct {
-		name        string
-		body        string
-		wantDetails string
+		name          string
+		statusCode    int
+		body          string
+		wantDetails   string
+		branchRejects bool
 	}{
-		{name: "plain text", body: "Selected branch is not ready.", wantDetails: `"Selected branch is not ready."`},
-		{name: "json", body: `{"errors":["boom"]}`, wantDetails: `{"errors":["boom"]}`},
+		{name: "branch not ready", statusCode: http.StatusBadRequest, body: "Selected branch is not ready.", wantDetails: `"Selected branch is not ready."`, branchRejects: true},
+		{name: "branch does not exist", statusCode: http.StatusBadRequest, body: "Invalid branch identifier", wantDetails: `"Invalid branch identifier"`, branchRejects: true},
+		{name: "translated branch text", statusCode: http.StatusBadRequest, body: "La branche sélectionnée n'est pas prête.", wantDetails: `"La branche sélectionnée n'est pas prête."`},
+		{name: "branch text on another status", statusCode: http.StatusForbidden, body: "Invalid branch identifier", wantDetails: `"Invalid branch identifier"`},
+		{name: "json", statusCode: http.StatusBadRequest, body: `{"errors":["boom"]}`, wantDetails: `{"errors":["boom"]}`},
 	}
 	endpoints := []struct {
-		name string
-		path string
-		call func(context.Context, *netboxdiodeplugin.Client) error
+		name     string
+		path     string
+		wantCode diodeErrors.ErrorCode
+		call     func(context.Context, *netboxdiodeplugin.Client) error
 	}{
-		{name: "bulk-plan", path: "/api/diode/bulk-plan/", call: func(ctx context.Context, c *netboxdiodeplugin.Client) error {
+		{name: "bulk-plan", path: "/api/diode/bulk-plan/", wantCode: diodeErrors.ErrCodeOpsGenerateDiff, call: func(ctx context.Context, c *netboxdiodeplugin.Client) error {
 			_, err := c.BulkPlan(ctx, netboxdiodeplugin.BulkPlanRequest{BranchID: "svwzcqhu"})
 			return err
 		}},
-		{name: "bulk-plan-apply", path: "/api/diode/bulk-plan-apply/", call: func(ctx context.Context, c *netboxdiodeplugin.Client) error {
+		{name: "bulk-plan-apply", path: "/api/diode/bulk-plan-apply/", wantCode: diodeErrors.ErrCodeOpsApplyChangeSet, call: func(ctx context.Context, c *netboxdiodeplugin.Client) error {
 			_, err := c.BulkPlanApply(ctx, netboxdiodeplugin.BulkPlanApplyRequest{BranchID: "svwzcqhu"})
 			return err
 		}},
@@ -584,7 +627,7 @@ func TestBulkPlanErrorBodyIsStored(t *testing.T) {
 
 				mux := http.NewServeMux()
 				mux.HandleFunc(ep.path, func(w http.ResponseWriter, _ *http.Request) {
-					w.WriteHeader(http.StatusBadRequest)
+					w.WriteHeader(tt.statusCode)
 					_, _ = w.Write([]byte(tt.body))
 				})
 				ts := httptest.NewServer(mux)
@@ -605,6 +648,11 @@ func TestBulkPlanErrorBodyIsStored(t *testing.T) {
 				var csErr *changeset.Error
 				require.ErrorAs(t, callErr, &csErr)
 				require.JSONEq(t, tt.wantDetails, string(csErr.Details))
+				wantCode := ep.wantCode
+				if tt.branchRejects {
+					wantCode = diodeErrors.ErrCodeBranchUnavailable
+				}
+				require.Equal(t, wantCode, csErr.Code)
 
 				_, err = json.Marshal(callErr)
 				require.NoError(t, err)

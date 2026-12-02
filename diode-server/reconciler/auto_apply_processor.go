@@ -3,6 +3,7 @@ package reconciler
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,6 +51,9 @@ type AutoApplyProcessor struct {
 	// period. The gate is re-evaluated every poll interval by every worker,
 	// and a misconfigured client keeps it cold indefinitely.
 	coldBranchLogged atomic.Bool
+	// unusableBranchLogged does the same for a default branch that is
+	// missing or not ready.
+	unusableBranchLogged atomic.Bool
 
 	batchSize int32
 }
@@ -209,6 +213,27 @@ func (p *AutoApplyProcessor) pollWorker(pollCtx, workCtx context.Context) {
 			p.logger.Info("default branch known; resuming auto-apply")
 		}
 
+		// Every plan on a default branch that is missing or not ready fails,
+		// and planning on main instead would bypass the branch. Hold off until
+		// the refresher sees the branch usable or the default branch changes.
+		if branch, err := p.ops.DefaultBranch(pollCtx); err == nil && branch != nil && !branch.Usable() {
+			if !p.unusableBranchLogged.Swap(true) {
+				p.logger.Warn("default branch is not usable; deferring auto-apply until it is",
+					"branch_name", branch.Name,
+					"status", branch.Status,
+				)
+			}
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-time.After(defaultIngestionLogIdleInterval):
+				continue
+			}
+		}
+		if p.unusableBranchLogged.CompareAndSwap(true, false) {
+			p.logger.Info("default branch usable; resuming auto-apply")
+		}
+
 		// Claim + process run on workCtx so they survive pollCtx cancel.
 		// Only force-cancellation of workCtx (after drain timeout) aborts
 		// them, which is what prevents APPLYING orphans on tenant restart.
@@ -251,6 +276,12 @@ func (p *AutoApplyProcessor) processBatch(ctx context.Context, batch []ops.Queue
 	}
 
 	results := p.ops.BulkPlanApply(ctx, batch, branchID)
+	if slices.ContainsFunc(results, func(r ops.BulkPlanApplyResult) bool { return isBranchUnavailable(r.PlanErr) }) {
+		// NetBox rejected the branch the cache still holds as usable.
+		if _, err := p.ops.RefreshDefaultBranch(ctx); err != nil {
+			p.logger.Warn("failed to request a default branch refresh", "error", err)
+		}
+	}
 
 	for i, result := range results {
 		item := batch[i]
