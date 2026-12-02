@@ -11,6 +11,7 @@ type CreateIngestionLogResult struct {
 	IngestionLog *reconcilerpb.IngestionLog
 	WasDuplicate bool   // true if the ingestion log was a duplicate, in this case the prior ingestion log is returned
 	Requeued     bool   // true if a duplicate's prior ingestion log was requeued to re-check NetBox state drift
+	Skipped      bool   // true if a duplicate was skipped because Diode already applied it (SKIP_PREVIOUSLY_APPLIED_ENTITIES); nothing is re-planned
 	BranchID     string // the branch ID used for this ingestion log (empty string means main branch)
 }
 

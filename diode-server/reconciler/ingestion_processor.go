@@ -423,6 +423,11 @@ func (p *IngestionProcessor) CreateIngestionLogs(ctx context.Context, ingestReq 
 			p.metrics.RecordIngestionLogRequeue(ctx)
 		}
 
+		if result.Skipped {
+			p.logger.Debug("skipped duplicate of a previously applied ingestion log", "id", id, "externalID", ingestionLog.GetId(), "state", ingestionLog.GetState().String())
+			p.metrics.RecordIngestionLogSkip(ctx)
+		}
+
 		attrs := []attribute.KeyValue{
 			attribute.Bool(telemetry.AttributeDuplicate, result.WasDuplicate),
 		}

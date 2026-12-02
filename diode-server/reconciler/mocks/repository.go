@@ -147,9 +147,9 @@ func (_c *Repository_BulkCreateIngestionLogs_Call) RunAndReturn(run func(context
 	return _c
 }
 
-// BulkMarkDuplicates provides a mock function with given fields: ctx, increments
-func (_m *Repository) BulkMarkDuplicates(ctx context.Context, increments map[int32]int32) (map[int32]bool, error) {
-	ret := _m.Called(ctx, increments)
+// BulkMarkDuplicates provides a mock function with given fields: ctx, increments, policy
+func (_m *Repository) BulkMarkDuplicates(ctx context.Context, increments map[int32]int32, policy ops.DuplicatePolicy) (map[int32]bool, error) {
+	ret := _m.Called(ctx, increments, policy)
 
 	if len(ret) == 0 {
 		panic("no return value specified for BulkMarkDuplicates")
@@ -157,19 +157,19 @@ func (_m *Repository) BulkMarkDuplicates(ctx context.Context, increments map[int
 
 	var r0 map[int32]bool
 	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, map[int32]int32) (map[int32]bool, error)); ok {
-		return rf(ctx, increments)
+	if rf, ok := ret.Get(0).(func(context.Context, map[int32]int32, ops.DuplicatePolicy) (map[int32]bool, error)); ok {
+		return rf(ctx, increments, policy)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, map[int32]int32) map[int32]bool); ok {
-		r0 = rf(ctx, increments)
+	if rf, ok := ret.Get(0).(func(context.Context, map[int32]int32, ops.DuplicatePolicy) map[int32]bool); ok {
+		r0 = rf(ctx, increments, policy)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(map[int32]bool)
 		}
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, map[int32]int32) error); ok {
-		r1 = rf(ctx, increments)
+	if rf, ok := ret.Get(1).(func(context.Context, map[int32]int32, ops.DuplicatePolicy) error); ok {
+		r1 = rf(ctx, increments, policy)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -185,13 +185,14 @@ type Repository_BulkMarkDuplicates_Call struct {
 // BulkMarkDuplicates is a helper method to define mock.On call
 //   - ctx context.Context
 //   - increments map[int32]int32
-func (_e *Repository_Expecter) BulkMarkDuplicates(ctx interface{}, increments interface{}) *Repository_BulkMarkDuplicates_Call {
-	return &Repository_BulkMarkDuplicates_Call{Call: _e.mock.On("BulkMarkDuplicates", ctx, increments)}
+//   - policy ops.DuplicatePolicy
+func (_e *Repository_Expecter) BulkMarkDuplicates(ctx interface{}, increments interface{}, policy interface{}) *Repository_BulkMarkDuplicates_Call {
+	return &Repository_BulkMarkDuplicates_Call{Call: _e.mock.On("BulkMarkDuplicates", ctx, increments, policy)}
 }
 
-func (_c *Repository_BulkMarkDuplicates_Call) Run(run func(ctx context.Context, increments map[int32]int32)) *Repository_BulkMarkDuplicates_Call {
+func (_c *Repository_BulkMarkDuplicates_Call) Run(run func(ctx context.Context, increments map[int32]int32, policy ops.DuplicatePolicy)) *Repository_BulkMarkDuplicates_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(map[int32]int32))
+		run(args[0].(context.Context), args[1].(map[int32]int32), args[2].(ops.DuplicatePolicy))
 	})
 	return _c
 }
@@ -201,7 +202,7 @@ func (_c *Repository_BulkMarkDuplicates_Call) Return(_a0 map[int32]bool, _a1 err
 	return _c
 }
 
-func (_c *Repository_BulkMarkDuplicates_Call) RunAndReturn(run func(context.Context, map[int32]int32) (map[int32]bool, error)) *Repository_BulkMarkDuplicates_Call {
+func (_c *Repository_BulkMarkDuplicates_Call) RunAndReturn(run func(context.Context, map[int32]int32, ops.DuplicatePolicy) (map[int32]bool, error)) *Repository_BulkMarkDuplicates_Call {
 	_c.Call.Return(run)
 	return _c
 }

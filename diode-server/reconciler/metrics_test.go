@@ -2,6 +2,7 @@ package reconciler_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric/noop"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/netboxlabs/diode/diode-server/reconciler"
 	"github.com/netboxlabs/diode/diode-server/telemetry"
@@ -300,4 +303,41 @@ func TestMetricRecorder_RecordServiceStartupAttempt(t *testing.T) {
 			recorder.RecordServiceStartupAttempt(ctx, tt.success)
 		})
 	}
+}
+
+// RecordIngestionLogSkip counts duplicates skipped because Diode already
+// applied the entity, on its own counter, so a load test can read the number
+// of skipped entities directly.
+func TestMetricRecorder_RecordIngestionLogSkip(t *testing.T) {
+	ctx := context.Background()
+	reader := sdkmetric.NewManualReader()
+	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test")
+
+	recorder, err := reconciler.NewMetricRecorder(meter, "test")
+	require.NoError(t, err)
+
+	recorder.RecordIngestionLogSkip(ctx)
+	recorder.RecordIngestionLogSkip(ctx)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(ctx, &rm))
+
+	var total int64
+	found := false
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			// The recorder prefixes every name with namespace and service.
+			if !strings.HasSuffix(m.Name, "_ingestion_log_skip_total") {
+				continue
+			}
+			found = true
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			require.True(t, ok, "ingestion_log_skip_total is a counter")
+			for _, dp := range sum.DataPoints {
+				total += dp.Value
+			}
+		}
+	}
+	require.True(t, found, "ingestion_log_skip_total is exported")
+	require.Equal(t, int64(2), total)
 }

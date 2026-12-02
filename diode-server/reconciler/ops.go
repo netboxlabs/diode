@@ -69,6 +69,23 @@ type Ops struct {
 	branchLoaded bool          // true once we've recorded ANY result (success, nil, or known-absent)
 	refreshSig   chan struct{} // signal channel for on-demand refresh; buffered=1
 	startOnce    sync.Once     // guards the refresher goroutine
+
+	// skipPreviouslyApplied skips re-ingested entities that Diode already
+	// applied, instead of requeueing them for a NetBox drift re-check.
+	skipPreviouslyApplied bool
+}
+
+// OpsOption configures an Ops at construction.
+type OpsOption func(*Ops)
+
+// WithSkipPreviouslyApplied makes dedup skip an entity whose exact content
+// (entity hash) Diode already applied, or found already in NetBox
+// (NO_CHANGES), on the current default branch. It assumes Diode is the only
+// writer to NetBox: a change made in NetBox outside Diode is not corrected
+// until the entity's content changes. Duplicates of FAILED entities are still
+// re-planned. Off by default.
+func WithSkipPreviouslyApplied(enabled bool) OpsOption {
+	return func(o *Ops) { o.skipPreviouslyApplied = enabled }
 }
 
 // NewOps creates a new Ops. The background DefaultBranch refresher is NOT
@@ -76,18 +93,43 @@ type Ops struct {
 // HasBranchLoaded() reports false and both processors hold off claiming work
 // rather than plan against an unknown branch. A caller that never calls Start
 // therefore stalls reconciliation indefinitely.
-func NewOps(repository Repository, nbClient netboxdiodeplugin.NetBoxAPI, logger *slog.Logger, limits Limits) *Ops {
+func NewOps(repository Repository, nbClient netboxdiodeplugin.NetBoxAPI, logger *slog.Logger, limits Limits, opts ...OpsOption) *Ops {
 	if limits == nil {
 		limits = &DefaultLimits{}
 	}
 
-	return &Ops{
+	o := &Ops{
 		repository: repository,
 		nbClient:   nbClient,
 		logger:     logger,
 		limits:     limits,
 		refreshSig: make(chan struct{}, 1),
 	}
+	for _, opt := range opts {
+		opt(o)
+	}
+	return o
+}
+
+// duplicatePolicy returns the requeue policy for duplicates found now. It
+// skips nothing until the default branch is known: a prior counts as applied
+// only on the branch Diode would plan it on today.
+func (o *Ops) duplicatePolicy(branchID string) ops.DuplicatePolicy {
+	if !o.skipPreviouslyApplied || !o.HasBranchLoaded() {
+		return ops.DuplicatePolicy{}
+	}
+	return ops.DuplicatePolicy{SkipApplied: true, BranchID: branchID}
+}
+
+// skippedAsApplied reports whether a duplicate of prior, which
+// BulkMarkDuplicates did not requeue under policy, was skipped as previously
+// applied.
+func skippedAsApplied(policy ops.DuplicatePolicy, prior *reconcilerpb.IngestionLog, requeued bool) bool {
+	if !policy.SkipApplied || requeued {
+		return false
+	}
+	state := prior.GetState()
+	return state == reconcilerpb.State_APPLIED || state == reconcilerpb.State_NO_CHANGES
 }
 
 // Start launches the background default-branch refresher. It fetches once
@@ -227,8 +269,10 @@ func (o *Ops) CreateIngestionLog(ctx context.Context, ingestionLog *reconcilerpb
 	}
 
 	// Dedup is by entity hash only; the default branch (cached by the
-	// background refresher) is only reported on the result.
+	// background refresher) is reported on the result and decides, with
+	// skipPreviouslyApplied, which applied priors count as current.
 	branchIDForResult := o.defaultBranchID(ctx)
+	policy := o.duplicatePolicy(branchIDForResult)
 
 	var result *ops.CreateIngestionLogResult
 	err = o.repository.WithDedupLocks(ctx, []string{entityHash}, func(repo ops.DedupRepository) error {
@@ -253,7 +297,7 @@ func (o *Ops) CreateIngestionLog(ctx context.Context, ingestionLog *reconcilerpb
 
 		// It was a duplicate: increment the duplicate count, requeue the prior
 		// ingestion log if its NetBox state may have drifted, and return it
-		requeued, err := repo.BulkMarkDuplicates(ctx, map[int32]int32{*existingID: 1})
+		requeued, err := repo.BulkMarkDuplicates(ctx, map[int32]int32{*existingID: 1}, policy)
 		if err != nil {
 			return fmt.Errorf("failed to mark record as duplicate: %w", err)
 		}
@@ -263,6 +307,7 @@ func (o *Ops) CreateIngestionLog(ctx context.Context, ingestionLog *reconcilerpb
 			IngestionLog: existingLog,
 			WasDuplicate: true,
 			Requeued:     requeued[*existingID],
+			Skipped:      skippedAsApplied(policy, existingLog, requeued[*existingID]),
 			BranchID:     branchIDForResult,
 		}
 		if result.Requeued {
@@ -280,6 +325,7 @@ func (o *Ops) CreateIngestionLog(ctx context.Context, ingestionLog *reconcilerpb
 // BulkCreateIngestionLogs creates multiple ingestion logs in bulk, deduplicating against existing records.
 func (o *Ops) BulkCreateIngestionLogs(ctx context.Context, ingestionLogs []*reconcilerpb.IngestionLog, sourceMetadata [][]byte, entityHashes []string) ([]*ops.CreateIngestionLogResult, error) {
 	branchIDForResult := o.defaultBranchID(ctx)
+	policy := o.duplicatePolicy(branchIDForResult)
 
 	// Collect unique hashes for the batch find
 	uniqueHashes := make(map[string]struct{}, len(entityHashes))
@@ -387,19 +433,25 @@ func (o *Ops) BulkCreateIngestionLogs(ctx context.Context, ingestionLogs []*reco
 		// cover batches with many copies of one entity) and requeue prior
 		// ingestion logs whose NetBox state may have drifted since last
 		// plan/apply. Freshly inserted rows are QUEUED, so they only get the
-		// bookkeeping, never a requeue.
+		// bookkeeping, never a requeue. Under the skip policy, priors Diode
+		// already applied are not requeued: those duplicates are skipped.
 		if len(increments) > 0 {
-			requeued, err := repo.BulkMarkDuplicates(ctx, increments)
+			requeued, err := repo.BulkMarkDuplicates(ctx, increments, policy)
 			if err != nil {
 				return fmt.Errorf("failed to bulk mark duplicates: %w", err)
 			}
 			// Results with the same entity hash share one prior *IngestionLog;
 			// writing the same QUEUED value into it repeatedly is idempotent.
 			for _, res := range results {
-				if res != nil && res.WasDuplicate && requeued[res.ID] {
+				if res == nil || !res.WasDuplicate {
+					continue
+				}
+				if requeued[res.ID] {
 					res.Requeued = true
 					res.IngestionLog.State = reconcilerpb.State_QUEUED
+					continue
 				}
+				res.Skipped = skippedAsApplied(policy, res.IngestionLog, false)
 			}
 		}
 		return nil

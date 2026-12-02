@@ -33,6 +33,13 @@ var ReconcilerMetricDefinitions = map[string]otel.MetricDefinition{
 		Description: "Total number of duplicate ingestion logs requeued for re-plan due to possible NetBox state drift",
 		Attributes:  []string{},
 	},
+	"ingestionlog.skip": {
+		Name:        "ingestion_log_skip_total",
+		Type:        otel.Counter,
+		Unit:        otel.Dimensionless,
+		Description: "Total number of duplicate ingestion logs skipped without re-plan because Diode already applied the entity (SKIP_PREVIOUSLY_APPLIED_ENTITIES)",
+		Attributes:  []string{},
+	},
 	"changeset.create": {
 		Name:        "change_set_create_total",
 		Type:        otel.Counter,
@@ -83,6 +90,8 @@ type Metrics interface {
 	RecordIngestionLogCreate(ctx context.Context, success bool)
 	// RecordIngestionLogRequeue records the requeue of a duplicate ingestion log for re-plan
 	RecordIngestionLogRequeue(ctx context.Context)
+	// RecordIngestionLogSkip records a duplicate skipped because Diode already applied the entity
+	RecordIngestionLogSkip(ctx context.Context)
 	// RecordChangeSetCreate records the creation of a change set
 	RecordChangeSetCreate(ctx context.Context, success bool, changes int64)
 	// RecordChangeSetApply records the application of a change set
@@ -143,6 +152,13 @@ func (r *MetricRecorder) RecordIngestionLogRequeue(ctx context.Context) {
 	attrs := telemetry.GetAttributesFromContext(ctx, r.contextAttributeKeys...)
 
 	r.mr.RecordCounter(ctx, "ingestionlog.requeue", 1, attrs...)
+}
+
+// RecordIngestionLogSkip records a duplicate skipped because Diode already applied the entity
+func (r *MetricRecorder) RecordIngestionLogSkip(ctx context.Context) {
+	attrs := telemetry.GetAttributesFromContext(ctx, r.contextAttributeKeys...)
+
+	r.mr.RecordCounter(ctx, "ingestionlog.skip", 1, attrs...)
 }
 
 // RecordChangeSetCreate records the creation of a change set

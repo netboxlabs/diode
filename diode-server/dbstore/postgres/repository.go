@@ -536,9 +536,10 @@ func (r *Repository) FindPriorIngestionLogByEntityHash(ctx context.Context, enti
 // BulkMarkDuplicates increments duplicate bookkeeping for the given prior
 // ingestion logs (by the per-ID amount, so a batch carrying n copies of one
 // entity counts n observations) and requeues drift-eligible ones
-// (APPLIED/FAILED/NO_CHANGES -> QUEUED). Returns requeued flag by ingestion
-// log ID.
-func (r *Repository) BulkMarkDuplicates(ctx context.Context, increments map[int32]int32) (map[int32]bool, error) {
+// (APPLIED/FAILED/NO_CHANGES -> QUEUED). With policy.SkipApplied, APPLIED
+// and NO_CHANGES priors on policy.BranchID keep their state. Returns
+// requeued flag by ingestion log ID.
+func (r *Repository) BulkMarkDuplicates(ctx context.Context, increments map[int32]int32, policy ops.DuplicatePolicy) (map[int32]bool, error) {
 	ids := make([]int32, 0, len(increments))
 	for id := range increments {
 		ids = append(ids, id)
@@ -549,10 +550,16 @@ func (r *Repository) BulkMarkDuplicates(ctx context.Context, increments map[int3
 		counts[i] = increments[id]
 	}
 
-	rows, err := r.queries.BulkMarkDuplicates(ctx, postgres.BulkMarkDuplicatesParams{
-		Ids:        ids,
-		Increments: counts,
-	})
+	params := postgres.BulkMarkDuplicatesParams{
+		Ids:         ids,
+		Increments:  counts,
+		SkipApplied: policy.SkipApplied,
+	}
+	// change_sets.branch_id is NULL for main, like the "" schema id.
+	if policy.BranchID != "" {
+		params.BranchID = pgtype.Text{String: policy.BranchID, Valid: true}
+	}
+	rows, err := r.queries.BulkMarkDuplicates(ctx, params)
 	if err != nil {
 		return nil, err
 	}

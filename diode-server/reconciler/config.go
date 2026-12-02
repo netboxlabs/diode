@@ -42,6 +42,13 @@ type Config struct {
 	AutoApplyProcessorBatchSize   int32 `envconfig:"AUTO_APPLY_PROCESSOR_BATCH_SIZE" default:"100"`
 	AutoApplyProcessorConcurrency int   `envconfig:"AUTO_APPLY_PROCESSOR_CONCURRENCY" default:"1"`
 
+	// SkipPreviouslyAppliedEntities skips a re-ingested entity whose exact
+	// content Diode already applied (or found in NetBox, NO_CHANGES) on the
+	// current default branch, instead of re-planning it against NetBox. It
+	// assumes Diode is the only writer to NetBox: a change made in NetBox
+	// outside Diode stays until the entity's content changes. Off by default.
+	SkipPreviouslyAppliedEntities bool `envconfig:"SKIP_PREVIOUSLY_APPLIED_ENTITIES" default:"false"`
+
 	// Experimental
 	EnableGraphDB bool `envconfig:"ENABLE_GRAPH_DB" default:"false"`
 

@@ -176,7 +176,7 @@ func TestOpsCreateIngestionLog(t *testing.T) {
 			}
 
 			if tt.expectWasDuplicate {
-				mockRepository.EXPECT().BulkMarkDuplicates(mock.Anything, map[int32]int32{*tt.mockFindPriorIngestionLogID: 1}).
+				mockRepository.EXPECT().BulkMarkDuplicates(mock.Anything, map[int32]int32{*tt.mockFindPriorIngestionLogID: 1}, reconops.DuplicatePolicy{}).
 					Return(map[int32]bool{*tt.mockFindPriorIngestionLogID: tt.mockRequeued}, nil)
 			}
 
@@ -261,7 +261,7 @@ func TestOpsBulkCreateIngestionLogsDuplicateRequeue(t *testing.T) {
 		return true
 	})).
 		Return(map[string]*reconops.PriorIngestionLog{"hash-applied": priorApplied, "hash-open": priorOpen}, nil)
-	mockRepository.EXPECT().BulkMarkDuplicates(mock.Anything, map[int32]int32{10: 1, 11: 1}).
+	mockRepository.EXPECT().BulkMarkDuplicates(mock.Anything, map[int32]int32{10: 1, 11: 1}, reconops.DuplicatePolicy{}).
 		Return(map[int32]bool{10: true, 11: false}, nil)
 	mockRepository.EXPECT().BulkCreateIngestionLogs(mock.Anything, []*pb.IngestionLog{newLog}, mock.Anything, []string{"hash-new"}).
 		Return(map[string]int32{"new-log": 1}, nil)
@@ -322,7 +322,7 @@ func TestOpsBulkCreateIngestionLogsInBatchDuplicates(t *testing.T) {
 	mockRepository.EXPECT().BulkCreateIngestionLogs(mock.Anything, []*pb.IngestionLog{logs[0]}, mock.Anything, []string{"hash-new"}).
 		Return(map[string]int32{"new-1": 42}, nil)
 	// The new row absorbs its two in-batch copies; the prior absorbs both of its copies.
-	mockRepository.EXPECT().BulkMarkDuplicates(mock.Anything, map[int32]int32{42: 2, 10: 2}).
+	mockRepository.EXPECT().BulkMarkDuplicates(mock.Anything, map[int32]int32{42: 2, 10: 2}, reconops.DuplicatePolicy{}).
 		Return(map[int32]bool{42: false, 10: true}, nil)
 
 	results, err := opsInstance.BulkCreateIngestionLogs(ctx, logs, [][]byte{nil, nil, nil, nil, nil}, hashes)
@@ -368,7 +368,7 @@ func TestOpsBulkCreateIngestionLogsMarkDuplicatesError(t *testing.T) {
 	expectDedupPassthrough(mockRepository)
 	mockRepository.EXPECT().FindPriorIngestionLogsByEntityHashes(mock.Anything, []string{"hash-dup"}).
 		Return(map[string]*reconops.PriorIngestionLog{"hash-dup": prior}, nil)
-	mockRepository.EXPECT().BulkMarkDuplicates(mock.Anything, map[int32]int32{10: 1}).
+	mockRepository.EXPECT().BulkMarkDuplicates(mock.Anything, map[int32]int32{10: 1}, reconops.DuplicatePolicy{}).
 		Return(nil, fmt.Errorf("database error"))
 
 	_, err := opsInstance.BulkCreateIngestionLogs(ctx, []*pb.IngestionLog{dupLog}, [][]byte{nil}, []string{"hash-dup"})
@@ -757,7 +757,7 @@ func TestOpsDedupIgnoresDefaultBranch(t *testing.T) {
 		require.Equal(t, branch, waitForBranch(t, opsInstance, func(b *netboxdiodeplugin.Branch) bool { return b != nil }))
 
 		expectDedupPassthrough(mockRepository)
-		mockRepository.EXPECT().BulkMarkDuplicates(mock.Anything, map[int32]int32{10: 1}).Return(map[int32]bool{10: false}, nil)
+		mockRepository.EXPECT().BulkMarkDuplicates(mock.Anything, map[int32]int32{10: 1}, reconops.DuplicatePolicy{}).Return(map[int32]bool{10: false}, nil)
 		return opsInstance, mockRepository
 	}
 

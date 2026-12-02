@@ -356,6 +356,7 @@ func TestIngestionProcessor_DuplicateHandling(t *testing.T) {
 		name             string
 		existingLogState reconcilerpb.State
 		expectRequeued   bool
+		expectSkipped    bool
 	}{
 		{
 			name:             "duplicate of IGNORED",
@@ -383,6 +384,11 @@ func TestIngestionProcessor_DuplicateHandling(t *testing.T) {
 			name:             "duplicate of NO_CHANGES",
 			existingLogState: reconcilerpb.State_NO_CHANGES,
 			expectRequeued:   true,
+		},
+		{
+			name:             "duplicate of APPLIED, skipped as previously applied",
+			existingLogState: reconcilerpb.State_APPLIED,
+			expectSkipped:    true,
 		},
 	}
 
@@ -438,6 +444,7 @@ func TestIngestionProcessor_DuplicateHandling(t *testing.T) {
 				IngestionLog: existingLog,
 				WasDuplicate: true,
 				Requeued:     tt.expectRequeued,
+				Skipped:      tt.expectSkipped,
 			}
 
 			mockOps.On("DefaultBranch", mock.Anything).Return((*netboxdiodeplugin.Branch)(nil), nil)
@@ -447,6 +454,9 @@ func TestIngestionProcessor_DuplicateHandling(t *testing.T) {
 			mockMetrics.On("RecordIngestionLogCreate", mock.Anything, mock.Anything).Return()
 			if tt.expectRequeued {
 				mockMetrics.On("RecordIngestionLogRequeue", mock.Anything).Return()
+			}
+			if tt.expectSkipped {
+				mockMetrics.On("RecordIngestionLogSkip", mock.Anything).Return()
 			}
 
 			processor, err := reconciler.NewIngestionProcessor(

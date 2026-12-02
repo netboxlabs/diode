@@ -228,6 +228,39 @@ func (_c *Metrics_RecordIngestionLogRequeue_Call) RunAndReturn(run func(context.
 	return _c
 }
 
+// RecordIngestionLogSkip provides a mock function with given fields: ctx
+func (_m *Metrics) RecordIngestionLogSkip(ctx context.Context) {
+	_m.Called(ctx)
+}
+
+// Metrics_RecordIngestionLogSkip_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RecordIngestionLogSkip'
+type Metrics_RecordIngestionLogSkip_Call struct {
+	*mock.Call
+}
+
+// RecordIngestionLogSkip is a helper method to define mock.On call
+//   - ctx context.Context
+func (_e *Metrics_Expecter) RecordIngestionLogSkip(ctx interface{}) *Metrics_RecordIngestionLogSkip_Call {
+	return &Metrics_RecordIngestionLogSkip_Call{Call: _e.mock.On("RecordIngestionLogSkip", ctx)}
+}
+
+func (_c *Metrics_RecordIngestionLogSkip_Call) Run(run func(ctx context.Context)) *Metrics_RecordIngestionLogSkip_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context))
+	})
+	return _c
+}
+
+func (_c *Metrics_RecordIngestionLogSkip_Call) Return() *Metrics_RecordIngestionLogSkip_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *Metrics_RecordIngestionLogSkip_Call) RunAndReturn(run func(context.Context)) *Metrics_RecordIngestionLogSkip_Call {
+	_c.Run(run)
+	return _c
+}
+
 // RecordServiceStartupAttempt provides a mock function with given fields: ctx, success
 func (_m *Metrics) RecordServiceStartupAttempt(ctx context.Context, success bool) {
 	_m.Called(ctx, success)

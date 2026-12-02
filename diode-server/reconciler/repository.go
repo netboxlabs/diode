@@ -27,9 +27,9 @@ type Repository interface {
 	BulkCreateIngestionLogs(ctx context.Context, logs []*reconcilerpb.IngestionLog, sourceMetadata [][]byte, entityHashes []string) (map[string]int32, error)
 	// BulkMarkDuplicates increments duplicate bookkeeping for the given prior
 	// ingestion logs by the per-ID amount and requeues drift-eligible ones
-	// (APPLIED/FAILED/NO_CHANGES -> QUEUED) so they get re-planned. Returns
-	// requeued flag by ingestion log ID.
-	BulkMarkDuplicates(ctx context.Context, increments map[int32]int32) (map[int32]bool, error)
+	// (APPLIED/FAILED/NO_CHANGES -> QUEUED, narrowed by policy) so they get
+	// re-planned. Returns requeued flag by ingestion log ID.
+	BulkMarkDuplicates(ctx context.Context, increments map[int32]int32, policy ops.DuplicatePolicy) (map[int32]bool, error)
 	// WithDedupLocks runs fn within one transaction holding per-entity-hash
 	// advisory locks, serializing concurrent dedup of the same entity so the
 	// find-prior -> insert window cannot race across batches or replicas. An

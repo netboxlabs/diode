@@ -56,9 +56,9 @@ const bulkMarkDuplicates = `-- name: BulkMarkDuplicates :many
 UPDATE ingestion_logs_stats s
 SET duplicate_count = s.duplicate_count + bulk.increment,
     last_seen = CURRENT_TIMESTAMP,
-    state = CASE WHEN locked.prev_state IN (3, 4, 5) THEN 1 ELSE s.state END,
-    error = CASE WHEN locked.prev_state IN (3, 4, 5) THEN NULL ELSE s.error END,
-    requeued_from_state = CASE WHEN locked.prev_state IN (3, 4, 5) THEN locked.prev_state ELSE s.requeued_from_state END
+    state = CASE WHEN decision.requeue THEN 1 ELSE s.state END,
+    error = CASE WHEN decision.requeue THEN NULL ELSE s.error END,
+    requeued_from_state = CASE WHEN decision.requeue THEN locked.prev_state ELSE s.requeued_from_state END
 FROM (
     SELECT ingestion_log_id, state AS prev_state
     FROM ingestion_logs_stats
@@ -70,13 +70,32 @@ JOIN (
     SELECT unnest($1::int4[]) AS id,
            unnest($2::int4[]) AS increment
 ) bulk ON bulk.id = locked.ingestion_log_id
+CROSS JOIN LATERAL (
+    SELECT CASE
+        WHEN locked.prev_state = 4 THEN true
+        WHEN locked.prev_state IN (3, 5) THEN
+            CASE
+                WHEN NOT $3::bool THEN true
+                ELSE (
+                    SELECT cs.branch_id
+                    FROM change_sets cs
+                    WHERE cs.ingestion_log_id = locked.ingestion_log_id
+                    ORDER BY cs.id DESC
+                    LIMIT 1
+                ) IS DISTINCT FROM $4::text
+            END
+        ELSE false
+    END AS requeue
+) decision
 WHERE s.ingestion_log_id = locked.ingestion_log_id
-RETURNING s.ingestion_log_id AS id, (locked.prev_state IN (3, 4, 5))::bool AS requeued
+RETURNING s.ingestion_log_id AS id, decision.requeue::bool AS requeued
 `
 
 type BulkMarkDuplicatesParams struct {
-	Ids        []int32 `json:"ids"`
-	Increments []int32 `json:"increments"`
+	Ids         []int32     `json:"ids"`
+	Increments  []int32     `json:"increments"`
+	SkipApplied bool        `json:"skip_applied"`
+	BranchID    pgtype.Text `json:"branch_id"`
 }
 
 type BulkMarkDuplicatesRow struct {
@@ -101,8 +120,20 @@ type BulkMarkDuplicatesRow struct {
 // deadlocks with concurrent claim/persist updates. The state guard is
 // evaluated on the locked row version, so a concurrent claim (1->2 / 1->8)
 // committed before we acquire the lock is correctly skipped.
+//
+// @skip_applied (SKIP_PREVIOUSLY_APPLIED_ENTITIES) assumes Diode is the only
+// writer to NetBox: APPLIED (3) and NO_CHANGES (5) rows whose latest change
+// set is on the current default branch (@branch_id, NULL for main; a row with
+// no change set counts as main) are not requeued, so the duplicate costs only
+// the bookkeeping above. FAILED (4) is always requeued. The CASE keeps the
+// change set lookup off the path when the option is off.
 func (q *Queries) BulkMarkDuplicates(ctx context.Context, arg BulkMarkDuplicatesParams) ([]BulkMarkDuplicatesRow, error) {
-	rows, err := q.db.Query(ctx, bulkMarkDuplicates, arg.Ids, arg.Increments)
+	rows, err := q.db.Query(ctx, bulkMarkDuplicates,
+		arg.Ids,
+		arg.Increments,
+		arg.SkipApplied,
+		arg.BranchID,
+	)
 	if err != nil {
 		return nil, err
 	}

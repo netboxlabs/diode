@@ -192,7 +192,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	ops := reconciler.NewOps(repository, nbClient, s.Logger(), nil)
+	if cfg.SkipPreviouslyAppliedEntities {
+		s.Logger().Info("skipping re-ingested entities that Diode already applied (SKIP_PREVIOUSLY_APPLIED_ENTITIES=true); NetBox changes made outside Diode are not corrected")
+	}
+	ops := reconciler.NewOps(repository, nbClient, s.Logger(), nil, reconciler.WithSkipPreviouslyApplied(cfg.SkipPreviouslyAppliedEntities))
 	ops.Start(ctx)
 
 	// Build processor options

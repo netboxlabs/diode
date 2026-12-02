@@ -111,12 +111,19 @@ SELECT id, external_id FROM ingestion_logs WHERE external_id = ANY(@external_ids
 -- deadlocks with concurrent claim/persist updates. The state guard is
 -- evaluated on the locked row version, so a concurrent claim (1->2 / 1->8)
 -- committed before we acquire the lock is correctly skipped.
+--
+-- @skip_applied (SKIP_PREVIOUSLY_APPLIED_ENTITIES) assumes Diode is the only
+-- writer to NetBox: APPLIED (3) and NO_CHANGES (5) rows whose latest change
+-- set is on the current default branch (@branch_id, NULL for main; a row with
+-- no change set counts as main) are not requeued, so the duplicate costs only
+-- the bookkeeping above. FAILED (4) is always requeued. The CASE keeps the
+-- change set lookup off the path when the option is off.
 UPDATE ingestion_logs_stats s
 SET duplicate_count = s.duplicate_count + bulk.increment,
     last_seen = CURRENT_TIMESTAMP,
-    state = CASE WHEN locked.prev_state IN (3, 4, 5) THEN 1 ELSE s.state END,
-    error = CASE WHEN locked.prev_state IN (3, 4, 5) THEN NULL ELSE s.error END,
-    requeued_from_state = CASE WHEN locked.prev_state IN (3, 4, 5) THEN locked.prev_state ELSE s.requeued_from_state END
+    state = CASE WHEN decision.requeue THEN 1 ELSE s.state END,
+    error = CASE WHEN decision.requeue THEN NULL ELSE s.error END,
+    requeued_from_state = CASE WHEN decision.requeue THEN locked.prev_state ELSE s.requeued_from_state END
 FROM (
     SELECT ingestion_log_id, state AS prev_state
     FROM ingestion_logs_stats
@@ -128,8 +135,25 @@ JOIN (
     SELECT unnest(@ids::int4[]) AS id,
            unnest(@increments::int4[]) AS increment
 ) bulk ON bulk.id = locked.ingestion_log_id
+CROSS JOIN LATERAL (
+    SELECT CASE
+        WHEN locked.prev_state = 4 THEN true
+        WHEN locked.prev_state IN (3, 5) THEN
+            CASE
+                WHEN NOT @skip_applied::bool THEN true
+                ELSE (
+                    SELECT cs.branch_id
+                    FROM change_sets cs
+                    WHERE cs.ingestion_log_id = locked.ingestion_log_id
+                    ORDER BY cs.id DESC
+                    LIMIT 1
+                ) IS DISTINCT FROM sqlc.narg('branch_id')::text
+            END
+        ELSE false
+    END AS requeue
+) decision
 WHERE s.ingestion_log_id = locked.ingestion_log_id
-RETURNING s.ingestion_log_id AS id, (locked.prev_state IN (3, 4, 5))::bool AS requeued;
+RETURNING s.ingestion_log_id AS id, decision.requeue::bool AS requeued;
 
 -- name: AcquireEntityHashLocks :exec
 -- Take transaction-scoped advisory locks on each entity hash, in sorted order
