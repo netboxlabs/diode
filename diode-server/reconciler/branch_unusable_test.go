@@ -213,3 +213,27 @@ func TestIngestionLogProcessor_AutoApplyBranchRejectionRefreshesDefaultBranch(t 
 
 	mockOps.AssertCalled(t, "RefreshDefaultBranch", mock.Anything)
 }
+
+// Without a status from the plugin, a refresh cannot close the gate, so a
+// rejection must not cost an extra request per batch.
+func TestIngestionLogProcessor_BranchRejectionWithoutStatusDoesNotRefresh(t *testing.T) {
+	repo := mocks.NewRepository(t)
+	mockOps := mocks.NewIngestionProcessorOps(t)
+	mockMetrics := mocks.NewMetrics(t)
+
+	item := ops.QueuedIngestionLog{ID: 1, IngestionLog: &pb.IngestionLog{Id: "log-1"}}
+	rejected := changeset.NewError("bulk plan failed", diodeErrors.ErrCodeBranchUnavailable, []byte("Selected branch is not ready."))
+
+	mockOps.On("HasBranchLoaded").Return(true)
+	mockOps.On("DefaultBranch", mock.Anything).Return(&netboxdiodeplugin.Branch{ID: "abc123"}, nil)
+	repo.On("ClaimQueuedIngestionLogs", mock.Anything, mock.Anything).Return([]ops.QueuedIngestionLog{item}, nil).Once()
+	repo.On("ClaimQueuedIngestionLogs", mock.Anything, mock.Anything).Return([]ops.QueuedIngestionLog{}, nil)
+	mockOps.On("BulkPlan", mock.Anything, mock.Anything, "abc123").Return([]ops.BulkGenerateChangeSetResult{{IngestionLogID: 1, Err: rejected}})
+	mockMetrics.On("RecordChangeSetCreate", mock.Anything, false, int64(0))
+
+	p := reconciler.NewIngestionLogProcessor(newIngestionLogProcessorTestLogger(), reconciler.Config{}, repo, mockOps, mockMetrics, nil)
+	runBriefly(t, p.Start)
+
+	mockOps.AssertCalled(t, "BulkPlan", mock.Anything, mock.Anything, "abc123")
+	mockOps.AssertNotCalled(t, "RefreshDefaultBranch", mock.Anything)
+}

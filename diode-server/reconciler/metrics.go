@@ -65,7 +65,7 @@ var ReconcilerMetricDefinitions = map[string]otel.MetricDefinition{
 		Name:        "default_branch_ready",
 		Type:        otel.Gauge,
 		Unit:        otel.Dimensionless,
-		Description: "1 when plans can run on the default branch (none set, or set and ready), 0 when it is missing or not ready",
+		Description: "0 when the plugin reports the default branch missing or not ready, else 1. Plugins that do not report the status always give 1",
 		Attributes:  []string{},
 	},
 	"graph.upsert.duration": {
@@ -190,7 +190,7 @@ func (r *MetricRecorder) SetDefaultBranchReady(ctx context.Context, ready bool) 
 	if ready {
 		value = 1
 	}
-	r.mr.SetGauge(ctx, "defaultbranch.ready", value)
+	r.mr.SetGauge(ctx, "defaultbranch.ready", value, telemetry.GetAttributesFromContext(ctx, r.contextAttributeKeys...)...)
 }
 
 // RecordGraphUpsert records the duration of a graph entity upsert
