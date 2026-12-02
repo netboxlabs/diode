@@ -75,7 +75,8 @@ type Ops struct {
 
 // BranchMetrics records the state of the default branch.
 type BranchMetrics interface {
-	// SetDefaultBranchReady records whether plans can run on the default branch.
+	// SetDefaultBranchReady records whether plans can run on the default
+	// branch. It is true when the plugin does not report the branch status.
 	SetDefaultBranchReady(ctx context.Context, ready bool)
 }
 

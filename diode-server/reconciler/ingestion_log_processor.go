@@ -381,6 +381,12 @@ func refreshIfBranchRejected[T any](ctx context.Context, o IngestionProcessorOps
 	if !slices.ContainsFunc(results, func(r T) bool { return isBranchUnavailable(planErr(r)) }) {
 		return
 	}
+	// A plugin that does not report the branch status cannot show the branch
+	// as unusable, so a refresh would not close the gate: it would only spend
+	// a request per rejected batch.
+	if branch, err := o.DefaultBranch(ctx); err != nil || branch == nil || branch.Status == "" {
+		return
+	}
 	if _, err := o.RefreshDefaultBranch(ctx); err != nil {
 		logger.Warn("failed to request a default branch refresh", "error", err)
 	}
