@@ -3,6 +3,7 @@ package reconciler
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -92,6 +93,9 @@ type IngestionLogProcessor struct {
 	// period. The gate is re-evaluated every poll interval by every worker,
 	// and a misconfigured client keeps it cold indefinitely.
 	coldBranchLogged atomic.Bool
+	// unusableBranchLogged does the same for a default branch that is
+	// missing or not ready.
+	unusableBranchLogged atomic.Bool
 
 	batchSize int32
 }
@@ -252,6 +256,27 @@ func (p *IngestionLogProcessor) pollWorker(pollCtx, workCtx context.Context) {
 			p.logger.Info("default branch known; resuming change set generation")
 		}
 
+		// Every plan on a default branch that is missing or not ready fails,
+		// and planning on main instead would bypass the branch. Hold off until
+		// the refresher sees the branch usable or the default branch changes.
+		if branch, err := p.ops.DefaultBranch(pollCtx); err == nil && branch != nil && !branch.Usable() {
+			if !p.unusableBranchLogged.Swap(true) {
+				p.logger.Warn("default branch is not usable; deferring change set generation until it is",
+					"branch_name", branch.Name,
+					"status", branch.Status,
+				)
+			}
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-time.After(defaultIngestionLogIdleInterval):
+				continue
+			}
+		}
+		if p.unusableBranchLogged.CompareAndSwap(true, false) {
+			p.logger.Info("default branch usable; resuming change set generation")
+		}
+
 		// Claim + process run on workCtx so they survive pollCtx cancel.
 		// Only force-cancellation of workCtx (after the drain timeout)
 		// aborts them.
@@ -294,6 +319,7 @@ func (p *IngestionLogProcessor) processBatch(ctx context.Context, batch []ops.Qu
 	}
 
 	results := p.ops.BulkPlan(ctx, batch, branchID)
+	refreshIfBranchRejected(ctx, p.ops, p.logger, results, func(r ops.BulkGenerateChangeSetResult) error { return r.Err })
 
 	var matched []ops.QueuedIngestionLog
 	for i, result := range results {
@@ -329,6 +355,7 @@ func (p *IngestionLogProcessor) processBatch(ctx context.Context, batch []ops.Qu
 	// policy never approved. Accepted until an apply-only endpoint (no
 	// re-plan) exists in the netbox plugin.
 	applyResults := p.ops.BulkPlanApply(ctx, matched, branchID)
+	refreshIfBranchRejected(ctx, p.ops, p.logger, applyResults, func(r ops.BulkPlanApplyResult) error { return r.PlanErr })
 	for i, applyResult := range applyResults {
 		item := matched[i]
 		metricsCtx := p.metricsContext(ctx, item)
@@ -344,6 +371,24 @@ func (p *IngestionLogProcessor) processBatch(ctx context.Context, batch []ops.Qu
 		case applyResult.ChangeSet != nil && len(applyResult.ChangeSet.Changes) > 0:
 			p.metrics.RecordChangeSetApply(metricsCtx, true, int64(len(applyResult.ChangeSet.Changes)))
 		}
+	}
+}
+
+// refreshIfBranchRejected requests an early default branch refresh when NetBox
+// rejected the branch for any result: the cache still holds it as usable, and
+// the processors only hold off once a refresh sees it is not.
+func refreshIfBranchRejected[T any](ctx context.Context, o IngestionProcessorOps, logger *slog.Logger, results []T, planErr func(T) error) {
+	if !slices.ContainsFunc(results, func(r T) bool { return isBranchUnavailable(planErr(r)) }) {
+		return
+	}
+	// A plugin that does not report the branch status cannot show the branch
+	// as unusable, so a refresh would not close the gate: it would only spend
+	// a request per rejected batch.
+	if branch, err := o.DefaultBranch(ctx); err != nil || branch == nil || branch.Status == "" {
+		return
+	}
+	if _, err := o.RefreshDefaultBranch(ctx); err != nil {
+		logger.Warn("failed to request a default branch refresh", "error", err)
 	}
 }
 

@@ -167,6 +167,7 @@ func TestIngestionLogProcessor_ClaimsOnceBranchBecomesKnown(t *testing.T) {
 	// Cold on the first poll, warm from then on.
 	mockOps.On("HasBranchLoaded").Return(false).Once()
 	mockOps.On("HasBranchLoaded").Return(true)
+	mockOps.On("DefaultBranch", mock.Anything).Return(nil, nil).Maybe()
 	repo.On("ClaimQueuedIngestionLogs", mock.Anything, mock.Anything).Return([]ops.QueuedIngestionLog{}, nil)
 
 	p := reconciler.NewIngestionLogProcessor(

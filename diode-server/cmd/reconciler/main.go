@@ -192,7 +192,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	ops := reconciler.NewOps(repository, nbClient, s.Logger(), nil)
+	ops := reconciler.NewOps(repository, nbClient, s.Logger(), nil, reconciler.WithBranchMetrics(metricRecorder))
 	ops.Start(ctx)
 
 	// Build processor options

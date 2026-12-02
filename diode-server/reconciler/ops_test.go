@@ -20,6 +20,7 @@ import (
 	"github.com/netboxlabs/diode/diode-server/netboxdiodeplugin"
 	pluginmocks "github.com/netboxlabs/diode/diode-server/netboxdiodeplugin/mocks"
 	"github.com/netboxlabs/diode/diode-server/reconciler"
+	"github.com/netboxlabs/diode/diode-server/reconciler/changeset"
 	"github.com/netboxlabs/diode/diode-server/reconciler/mocks"
 	reconops "github.com/netboxlabs/diode/diode-server/reconciler/ops"
 )
@@ -165,7 +166,7 @@ func TestOpsCreateIngestionLog(t *testing.T) {
 
 			expectDedupPassthrough(mockRepository)
 
-			mockRepository.EXPECT().FindPriorIngestionLogByEntityHash(mock.Anything, mock.AnythingOfType("string"), (*string)(nil)).
+			mockRepository.EXPECT().FindPriorIngestionLogByEntityHash(mock.Anything, mock.AnythingOfType("string")).
 				Return(tt.mockFindPriorIngestionLogID, tt.mockFindPriorIngestionLog, tt.mockFindPriorIngestionLogError)
 
 			// Mock CreateIngestionLog
@@ -258,7 +259,7 @@ func TestOpsBulkCreateIngestionLogsDuplicateRequeue(t *testing.T) {
 			}
 		}
 		return true
-	}), (*string)(nil)).
+	})).
 		Return(map[string]*reconops.PriorIngestionLog{"hash-applied": priorApplied, "hash-open": priorOpen}, nil)
 	mockRepository.EXPECT().BulkMarkDuplicates(mock.Anything, map[int32]int32{10: 1, 11: 1}).
 		Return(map[int32]bool{10: true, 11: false}, nil)
@@ -315,7 +316,7 @@ func TestOpsBulkCreateIngestionLogsInBatchDuplicates(t *testing.T) {
 	expectDedupPassthrough(mockRepository)
 	mockRepository.EXPECT().FindPriorIngestionLogsByEntityHashes(mock.Anything, mock.MatchedBy(func(hashes []string) bool {
 		return len(hashes) == 2
-	}), (*string)(nil)).
+	})).
 		Return(map[string]*reconops.PriorIngestionLog{"hash-prior": prior}, nil)
 	// Only the first occurrence of hash-new is inserted.
 	mockRepository.EXPECT().BulkCreateIngestionLogs(mock.Anything, []*pb.IngestionLog{logs[0]}, mock.Anything, []string{"hash-new"}).
@@ -365,7 +366,7 @@ func TestOpsBulkCreateIngestionLogsMarkDuplicatesError(t *testing.T) {
 	opsInstance := reconciler.NewOps(mockRepository, mockNetBoxClient, logger, nil)
 
 	expectDedupPassthrough(mockRepository)
-	mockRepository.EXPECT().FindPriorIngestionLogsByEntityHashes(mock.Anything, []string{"hash-dup"}, (*string)(nil)).
+	mockRepository.EXPECT().FindPriorIngestionLogsByEntityHashes(mock.Anything, []string{"hash-dup"}).
 		Return(map[string]*reconops.PriorIngestionLog{"hash-dup": prior}, nil)
 	mockRepository.EXPECT().BulkMarkDuplicates(mock.Anything, map[int32]int32{10: 1}).
 		Return(nil, fmt.Errorf("database error"))
@@ -711,8 +712,8 @@ func TestOpsCreateIngestionLogDedupKeyFollowsSourceMatch(t *testing.T) {
 		expectDedupPassthrough(mockRepository)
 
 		var key string
-		mockRepository.EXPECT().FindPriorIngestionLogByEntityHash(mock.Anything, mock.AnythingOfType("string"), (*string)(nil)).
-			Run(func(_ context.Context, entityHash string, _ *string) { key = entityHash }).
+		mockRepository.EXPECT().FindPriorIngestionLogByEntityHash(mock.Anything, mock.AnythingOfType("string")).
+			Run(func(_ context.Context, entityHash string) { key = entityHash }).
 			Return(nil, nil, sql.ErrNoRows)
 		mockRepository.EXPECT().CreateIngestionLog(mock.Anything, log, mock.Anything, mock.AnythingOfType("string")).
 			RunAndReturn(func(_ context.Context, _ *pb.IngestionLog, _ []byte, entityHash string) (*int32, error) {
@@ -732,4 +733,134 @@ func TestOpsCreateIngestionLogDedupKeyFollowsSourceMatch(t *testing.T) {
 
 	require.NotEqual(t, oldDevice, newDevice, "a new netbox_id must not dedup into the prior ingestion log")
 	require.Equal(t, oldDevice, nextRun, "a new run_id alone must dedup into the prior ingestion log")
+}
+
+// With a default branch configured, dedup still looks up prior ingestion logs
+// by entity hash only: a deviation Rediffed off the default branch, or a
+// NO_CHANGES row with no change set, must not open a second deviation. The
+// default branch schema id is only reported on the result.
+func TestOpsDedupIgnoresDefaultBranch(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	branch := &netboxdiodeplugin.Branch{ID: "svwzcqhu", Name: "branch-3"}
+	entity := &diodepb.Entity{Entity: &diodepb.Entity_Site{Site: &diodepb.Site{Name: "test-site-1"}}}
+	prior := &pb.IngestionLog{Id: "prior", State: pb.State_OPEN, Entity: entity}
+
+	startedOps := func(t *testing.T) (*reconciler.Ops, *mocks.Repository) {
+		mockRepository := mocks.NewRepository(t)
+		mockNetBoxClient := pluginmocks.NewNetBoxAPI(t)
+		mockNetBoxClient.EXPECT().GetDefaultBranch(mock.Anything).Return(branch, nil)
+		opsInstance := reconciler.NewOps(mockRepository, mockNetBoxClient, logger, nil)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		opsInstance.Start(ctx)
+		require.Equal(t, branch, waitForBranch(t, opsInstance, func(b *netboxdiodeplugin.Branch) bool { return b != nil }))
+
+		expectDedupPassthrough(mockRepository)
+		mockRepository.EXPECT().BulkMarkDuplicates(mock.Anything, map[int32]int32{10: 1}).Return(map[int32]bool{10: false}, nil)
+		return opsInstance, mockRepository
+	}
+
+	t.Run("single", func(t *testing.T) {
+		opsInstance, mockRepository := startedOps(t)
+		mockRepository.EXPECT().FindPriorIngestionLogByEntityHash(mock.Anything, mock.AnythingOfType("string")).
+			Return(int32Ptr(10), prior, nil)
+
+		result, err := opsInstance.CreateIngestionLog(context.Background(), &pb.IngestionLog{Id: "new", Entity: entity}, nil)
+		require.NoError(t, err)
+		require.True(t, result.WasDuplicate)
+		require.Equal(t, "svwzcqhu", result.BranchID)
+	})
+
+	t.Run("bulk", func(t *testing.T) {
+		opsInstance, mockRepository := startedOps(t)
+		mockRepository.EXPECT().FindPriorIngestionLogsByEntityHashes(mock.Anything, []string{"hash-1"}).
+			Return(map[string]*reconops.PriorIngestionLog{"hash-1": {ID: 10, IngestionLog: prior}}, nil)
+
+		results, err := opsInstance.BulkCreateIngestionLogs(context.Background(),
+			[]*pb.IngestionLog{{Id: "new", Entity: entity}}, [][]byte{nil}, []string{"hash-1"})
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		require.True(t, results[0].WasDuplicate)
+		require.Equal(t, "svwzcqhu", results[0].BranchID)
+	})
+}
+
+// A failure placeholder change set is written only with the FAILED state. If
+// the state write fails, a placeholder would become the latest change set of a
+// log that still looks open, with no changes and no error.
+func TestOpsPlanFailurePlaceholderNeedsFailedState(t *testing.T) {
+	planErr := errors.New("selected branch is not ready")
+	newCSID := int32(7)
+
+	paths := []struct {
+		name string
+		run  func(*reconciler.Ops, []reconops.QueuedIngestionLog) (*int32, error)
+		mock func(*pluginmocks.NetBoxAPI)
+	}{
+		{
+			name: "plan",
+			mock: func(nb *pluginmocks.NetBoxAPI) {
+				nb.EXPECT().BulkPlan(mock.Anything, mock.Anything).Return(nil, planErr)
+			},
+			run: func(o *reconciler.Ops, items []reconops.QueuedIngestionLog) (*int32, error) {
+				r := o.BulkPlan(context.Background(), items, "svwzcqhu")[0]
+				return r.ChangeSetID, r.Err
+			},
+		},
+		{
+			name: "plan-apply",
+			mock: func(nb *pluginmocks.NetBoxAPI) {
+				nb.EXPECT().BulkPlanApply(mock.Anything, mock.Anything).Return(nil, planErr)
+			},
+			run: func(o *reconciler.Ops, items []reconops.QueuedIngestionLog) (*int32, error) {
+				r := o.BulkPlanApply(context.Background(), items, "svwzcqhu")[0]
+				return r.ChangeSetID, r.PlanErr
+			},
+		},
+	}
+	for _, p := range paths {
+		t.Run(p.name+"/state recorded", func(t *testing.T) {
+			repo := mocks.NewRepository(t)
+			nb := pluginmocks.NewNetBoxAPI(t)
+			p.mock(nb)
+			repo.EXPECT().UpdateIngestionLogStateWithError(mock.Anything, int32(1), pb.State_FAILED, mock.Anything).Return(nil)
+			repo.EXPECT().CreateChangeSet(mock.Anything, mock.MatchedBy(func(cs changeset.ChangeSet) bool {
+				return cs.BranchID != nil && *cs.BranchID == "svwzcqhu" && len(cs.Changes) == 0
+			}), int32(1)).Return(&newCSID, nil)
+
+			csID, err := p.run(newPlanFailureOps(repo, nb), planFailureItems())
+			require.ErrorIs(t, err, planErr)
+			require.Equal(t, &newCSID, csID)
+		})
+		t.Run(p.name+"/state not recorded", func(t *testing.T) {
+			repo := mocks.NewRepository(t)
+			nb := pluginmocks.NewNetBoxAPI(t)
+			p.mock(nb)
+			stateErr := errors.New("failed to marshal error")
+			repo.EXPECT().UpdateIngestionLogStateWithError(mock.Anything, int32(1), pb.State_FAILED, mock.Anything).Return(stateErr)
+			// No CreateChangeSet expectation: the mock fails the test if it is called.
+
+			csID, err := p.run(newPlanFailureOps(repo, nb), planFailureItems())
+			require.ErrorIs(t, err, planErr)
+			require.ErrorIs(t, err, stateErr)
+			require.Nil(t, csID)
+		})
+	}
+}
+
+func newPlanFailureOps(repo *mocks.Repository, nb *pluginmocks.NetBoxAPI) *reconciler.Ops {
+	return reconciler.NewOps(repo, nb, slog.New(slog.DiscardHandler), nil)
+}
+
+func planFailureItems() []reconops.QueuedIngestionLog {
+	return []reconops.QueuedIngestionLog{{
+		ID: 1,
+		IngestionLog: &pb.IngestionLog{
+			Id:         "log-1",
+			ObjectType: netbox.SiteObjectType,
+			State:      pb.State_OPEN,
+			Entity:     &diodepb.Entity{Entity: &diodepb.Entity_Site{Site: &diodepb.Site{Name: "site-1"}}},
+		},
+	}}
 }
