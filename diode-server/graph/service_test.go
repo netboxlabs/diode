@@ -21,12 +21,21 @@ import (
 	"github.com/netboxlabs/diode/diode-server/matching"
 )
 
+// newRepo returns a repository mock whose InTx runs fn with the caller's context.
+func newRepo() *mocks.Repository {
+	repo := new(mocks.Repository)
+	repo.EXPECT().InTx(mock.Anything, mock.Anything).
+		RunAndReturn(func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).
+		Maybe()
+	return repo
+}
+
 func newTestLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))
 }
 
 func TestNewService(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 
 	gb := graph.NewService(repo, logger)
@@ -40,7 +49,7 @@ func TestNewService(t *testing.T) {
 }
 
 func TestNewServiceWithOptions(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 
 	gb := graph.NewService(repo, logger, graph.WithMatchingConfig(&matching.Config{}))
@@ -50,7 +59,7 @@ func TestNewServiceWithOptions(t *testing.T) {
 }
 
 func TestWithSnapshotRetentionDays(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 
 	// Valid retention
@@ -63,7 +72,7 @@ func TestWithSnapshotRetentionDays(t *testing.T) {
 }
 
 func TestUpsertEntity_NilEntity(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -73,7 +82,7 @@ func TestUpsertEntity_NilEntity(t *testing.T) {
 }
 
 func TestUpsertEntity_EmptyEntity(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -84,7 +93,7 @@ func TestUpsertEntity_EmptyEntity(t *testing.T) {
 }
 
 func TestUpsertEntity_SimpleDevice(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -127,7 +136,7 @@ func TestUpsertEntity_SimpleDevice(t *testing.T) {
 }
 
 func TestUpsertEntity_DeviceWithSite(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -216,7 +225,7 @@ func TestUpsertEntity_DeviceWithSite(t *testing.T) {
 }
 
 func TestFindNodeByTypeAndID_Found(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -244,7 +253,7 @@ func TestFindNodeByTypeAndID_Found(t *testing.T) {
 }
 
 func TestFindNodeByTypeAndID_NotFound(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -340,7 +349,7 @@ func TestGetEntityTypeName(t *testing.T) {
 }
 
 func TestExtractFieldByPath(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -375,7 +384,7 @@ func TestExtractFieldByPath(t *testing.T) {
 }
 
 func TestSetFieldByPath(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -413,7 +422,7 @@ func TestSetFieldByPath(t *testing.T) {
 }
 
 func TestGetCompleteNodeData(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -444,7 +453,7 @@ func TestGetCompleteNodeData(t *testing.T) {
 }
 
 func TestGetSnapshots(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -474,7 +483,7 @@ func ptrString(s string) *string {
 }
 
 func TestFindMatchByMetadata_DiodeIDMatch(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -520,7 +529,7 @@ func TestFindMatchByMetadata_DiodeIDMatch(t *testing.T) {
 }
 
 func TestFindMatchByMetadata_OtherSourceMatchKey(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -570,7 +579,7 @@ func TestFindMatchByMetadata_OtherSourceMatchKey(t *testing.T) {
 }
 
 func TestFindMatchByMetadata_DiodeIDPriorityOverOther(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -616,7 +625,7 @@ func TestFindMatchByMetadata_DiodeIDPriorityOverOther(t *testing.T) {
 }
 
 func TestFindMatchByMetadata_NoSourceMatchKey(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -644,7 +653,7 @@ func TestFindMatchByMetadata_NoSourceMatchKey(t *testing.T) {
 }
 
 func TestFindMatchByMetadata_EmptySourceMatch(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -672,7 +681,7 @@ func TestFindMatchByMetadata_EmptySourceMatch(t *testing.T) {
 }
 
 func TestFindMatchByMetadata_NilEntity(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -685,7 +694,7 @@ func TestFindMatchByMetadata_NilEntity(t *testing.T) {
 }
 
 func TestFindMatchByMetadata_NoMetadata(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -706,7 +715,7 @@ func TestFindMatchByMetadata_NoMetadata(t *testing.T) {
 }
 
 func TestFindMatchByMetadata_NoMatch(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -739,7 +748,7 @@ func TestFindMatchByMetadata_NoMatch(t *testing.T) {
 }
 
 func TestFindNodeBySourceMatchKey(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -773,7 +782,7 @@ func TestFindNodeBySourceMatchKey(t *testing.T) {
 }
 
 func TestFindNodeBySourceMatchKey_NotFound(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -789,7 +798,7 @@ func TestFindNodeBySourceMatchKey_NotFound(t *testing.T) {
 }
 
 func TestFindNodeBySourceMatchKey_DatabaseError(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -807,7 +816,7 @@ func TestFindNodeBySourceMatchKey_DatabaseError(t *testing.T) {
 }
 
 func TestExtractMetadata(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -838,7 +847,7 @@ func TestExtractMetadata(t *testing.T) {
 }
 
 func TestExtractMetadata_WithMetadata(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -865,7 +874,7 @@ func TestExtractMetadata_WithMetadata(t *testing.T) {
 }
 
 func TestExtractMetadataWithRequest_MergesRequestAndEntity(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -899,7 +908,7 @@ func TestExtractMetadataWithRequest_MergesRequestAndEntity(t *testing.T) {
 }
 
 func TestExtractMetadataWithRequest_RequestOnlyNilEntity(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -912,7 +921,7 @@ func TestExtractMetadataWithRequest_RequestOnlyNilEntity(t *testing.T) {
 }
 
 func TestUpsertEntity_RequestMetadataMergedIntoUpsertNode(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -965,7 +974,7 @@ func TestUpsertEntity_RequestMetadataMergedIntoUpsertNode(t *testing.T) {
 }
 
 func TestFindNodeByExternalID(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -994,7 +1003,7 @@ func TestFindNodeByExternalID(t *testing.T) {
 }
 
 func TestFindNodeByExternalID_NotFound(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -1010,7 +1019,7 @@ func TestFindNodeByExternalID_NotFound(t *testing.T) {
 }
 
 func TestEnsureDiodeID_AddsWhenMissing(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -1028,7 +1037,7 @@ func TestEnsureDiodeID_AddsWhenMissing(t *testing.T) {
 }
 
 func TestEnsureDiodeID_OverwritesExisting(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -1049,7 +1058,7 @@ func TestEnsureDiodeID_OverwritesExisting(t *testing.T) {
 }
 
 func TestEnsureDiodeID_AddsToExistingSourceMatch(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -1068,7 +1077,7 @@ func TestEnsureDiodeID_AddsToExistingSourceMatch(t *testing.T) {
 }
 
 func TestFindNodeByContentHash(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -1099,7 +1108,7 @@ func TestFindNodeByContentHash(t *testing.T) {
 }
 
 func TestFindNodeByContentHash_NotFound(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -1119,7 +1128,7 @@ func TestFindNodeByContentHash_NotFound(t *testing.T) {
 }
 
 func TestFindNodeByContentHash_DatabaseError(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -1162,7 +1171,7 @@ func TestIsNonEmptyJSON(t *testing.T) {
 }
 
 func TestListEntities_RoutesToSnapshotMetadataQuery(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -1191,7 +1200,7 @@ func TestListEntities_RoutesToSnapshotMetadataQuery(t *testing.T) {
 }
 
 func TestListEntities_RoutesToListNodesWithoutMetadata(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 
@@ -1209,7 +1218,7 @@ func TestListEntities_RoutesToListNodesWithoutMetadata(t *testing.T) {
 }
 
 func TestListEntities_EmptyMetadataRoutesToListNodes(t *testing.T) {
-	repo := new(mocks.Repository)
+	repo := newRepo()
 	logger := newTestLogger()
 	gb := graph.NewService(repo, logger)
 

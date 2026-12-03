@@ -17,6 +17,32 @@ SET data = $3, last_seen_ts = NOW(), updated_at = NOW(), metadata = graph_nodes.
 WHERE node_type = $1 AND external_id = $2
 RETURNING id, external_id, node_type, data, duplicate_count, created_at, updated_at, last_seen_ts, metadata, content_hash;
 
+-- name: UpdateGraphNodeIfChanged :one
+-- Updates an existing node only when the write changes its data, its
+-- entity-level metadata or its content hash, or when last_seen_ts is more than
+-- one hour old. Otherwise it returns no row, so an unchanged node is not
+-- rewritten and not locked.
+-- request_metadata (for example run_id) changes on every ingestion run, so it
+-- is not a change by itself: it is written with a real change or with the
+-- hourly refresh. Entity-level metadata wins over request_metadata.
+-- The update_graph_nodes_updated_at trigger sets updated_at on every write.
+UPDATE graph_nodes
+SET data = sqlc.arg('data')::jsonb,
+    metadata = graph_nodes.metadata || sqlc.arg('request_metadata')::jsonb || sqlc.arg('metadata')::jsonb,
+    content_hash = COALESCE(sqlc.narg('content_hash')::text, graph_nodes.content_hash),
+    duplicate_count = graph_nodes.duplicate_count + CASE WHEN sqlc.arg('count_sighting')::bool THEN 1 ELSE 0 END,
+    last_seen_ts = NOW()
+WHERE graph_nodes.node_type = sqlc.arg('node_type')
+  AND graph_nodes.external_id = sqlc.arg('external_id')
+  AND (
+    graph_nodes.data IS DISTINCT FROM sqlc.arg('data')::jsonb
+    OR graph_nodes.metadata IS DISTINCT FROM graph_nodes.metadata || sqlc.arg('metadata')::jsonb
+    OR graph_nodes.content_hash IS DISTINCT FROM COALESCE(sqlc.narg('content_hash')::text, graph_nodes.content_hash)
+    OR graph_nodes.last_seen_ts IS NULL
+    OR graph_nodes.last_seen_ts < NOW() - INTERVAL '1 hour'
+  )
+RETURNING id, external_id, node_type, data, duplicate_count, created_at, updated_at, last_seen_ts, metadata, content_hash;
+
 -- name: FindGraphNode :one
 SELECT id, external_id, node_type, data, duplicate_count, created_at, updated_at, last_seen_ts, metadata, content_hash
 FROM graph_nodes
@@ -33,7 +59,9 @@ LIMIT 1;
 INSERT INTO graph_edges (source_node_id, target_node_id, edge_type, properties)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (source_node_id, target_node_id, edge_type)
-DO UPDATE SET properties = EXCLUDED.properties;
+DO UPDATE SET properties = EXCLUDED.properties
+-- Skip the write when the edge already holds these properties.
+WHERE graph_edges.properties IS DISTINCT FROM EXCLUDED.properties;
 
 -- name: UpsertGraphEdgeWithConfidence :exec
 INSERT INTO graph_edges (source_node_id, target_node_id, edge_type, properties, confidence_score, match_reason, matching_fields, edge_subtype)

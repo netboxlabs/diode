@@ -112,6 +112,11 @@ type EntityMatcher interface {
 
 	// UpdateMatchingRule updates or adds a matching rule for an entity type
 	UpdateMatchingRule(entityType string, rule *EntityMatchingRule) error
+
+	// ResetCache drops all cached match results. Call it after a rolled-back
+	// transaction, because results read inside it can name nodes that no
+	// longer exist.
+	ResetCache()
 }
 
 // IsHighConfidence returns true if the confidence is high enough to treat as same entity

@@ -1159,6 +1159,69 @@ func (q *Queries) UpdateGraphNodeData(ctx context.Context, arg UpdateGraphNodeDa
 	return i, err
 }
 
+const updateGraphNodeIfChanged = `-- name: UpdateGraphNodeIfChanged :one
+UPDATE graph_nodes
+SET data = $1::jsonb,
+    metadata = graph_nodes.metadata || $2::jsonb || $3::jsonb,
+    content_hash = COALESCE($4::text, graph_nodes.content_hash),
+    duplicate_count = graph_nodes.duplicate_count + CASE WHEN $5::bool THEN 1 ELSE 0 END,
+    last_seen_ts = NOW()
+WHERE graph_nodes.node_type = $6
+  AND graph_nodes.external_id = $7
+  AND (
+    graph_nodes.data IS DISTINCT FROM $1::jsonb
+    OR graph_nodes.metadata IS DISTINCT FROM graph_nodes.metadata || $3::jsonb
+    OR graph_nodes.content_hash IS DISTINCT FROM COALESCE($4::text, graph_nodes.content_hash)
+    OR graph_nodes.last_seen_ts IS NULL
+    OR graph_nodes.last_seen_ts < NOW() - INTERVAL '1 hour'
+  )
+RETURNING id, external_id, node_type, data, duplicate_count, created_at, updated_at, last_seen_ts, metadata, content_hash
+`
+
+type UpdateGraphNodeIfChangedParams struct {
+	Data            []byte      `json:"data"`
+	RequestMetadata []byte      `json:"request_metadata"`
+	Metadata        []byte      `json:"metadata"`
+	ContentHash     pgtype.Text `json:"content_hash"`
+	CountSighting   bool        `json:"count_sighting"`
+	NodeType        string      `json:"node_type"`
+	ExternalID      string      `json:"external_id"`
+}
+
+// Updates an existing node only when the write changes its data, its
+// entity-level metadata or its content hash, or when last_seen_ts is more than
+// one hour old. Otherwise it returns no row, so an unchanged node is not
+// rewritten and not locked.
+// request_metadata (for example run_id) changes on every ingestion run, so it
+// is not a change by itself: it is written with a real change or with the
+// hourly refresh. Entity-level metadata wins over request_metadata.
+// The update_graph_nodes_updated_at trigger sets updated_at on every write.
+func (q *Queries) UpdateGraphNodeIfChanged(ctx context.Context, arg UpdateGraphNodeIfChangedParams) (GraphNode, error) {
+	row := q.db.QueryRow(ctx, updateGraphNodeIfChanged,
+		arg.Data,
+		arg.RequestMetadata,
+		arg.Metadata,
+		arg.ContentHash,
+		arg.CountSighting,
+		arg.NodeType,
+		arg.ExternalID,
+	)
+	var i GraphNode
+	err := row.Scan(
+		&i.ID,
+		&i.ExternalID,
+		&i.NodeType,
+		&i.Data,
+		&i.DuplicateCount,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastSeenTs,
+		&i.Metadata,
+		&i.ContentHash,
+	)
+	return i, err
+}
+
 const updateGraphNodeMetadata = `-- name: UpdateGraphNodeMetadata :one
 UPDATE graph_nodes
 SET metadata = graph_nodes.metadata || $3, updated_at = NOW()
@@ -1196,6 +1259,7 @@ INSERT INTO graph_edges (source_node_id, target_node_id, edge_type, properties)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (source_node_id, target_node_id, edge_type)
 DO UPDATE SET properties = EXCLUDED.properties
+WHERE graph_edges.properties IS DISTINCT FROM EXCLUDED.properties
 `
 
 type UpsertGraphEdgeParams struct {
@@ -1205,6 +1269,7 @@ type UpsertGraphEdgeParams struct {
 	Properties   []byte `json:"properties"`
 }
 
+// Skip the write when the edge already holds these properties.
 func (q *Queries) UpsertGraphEdge(ctx context.Context, arg UpsertGraphEdgeParams) error {
 	_, err := q.db.Exec(ctx, upsertGraphEdge,
 		arg.SourceNodeID,

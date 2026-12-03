@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -20,14 +22,59 @@ var _ graph.Repository = (*GraphRepository)(nil)
 // GraphRepository is the postgres adapter for graph.Repository.
 // It translates between domain types and SQLC-generated types.
 type GraphRepository struct {
+	pool    *pgxpool.Pool
 	queries *postgres.Queries
 }
 
 // NewGraphRepository creates a new GraphRepository.
 func NewGraphRepository(pool *pgxpool.Pool) *GraphRepository {
 	return &GraphRepository{
+		pool:    pool,
 		queries: postgres.New(pool),
 	}
+}
+
+// txKey is the context key for the transaction that InTx opened. It holds the
+// pool, so a transaction joins only calls on a repository of the same pool.
+type txKey struct{ pool *pgxpool.Pool }
+
+// q returns the queries to run: in the transaction that InTx put in ctx, or
+// directly on the pool.
+func (r *GraphRepository) q(ctx context.Context) *postgres.Queries {
+	if tx, ok := ctx.Value(txKey{r.pool}).(pgx.Tx); ok {
+		return r.queries.WithTx(tx)
+	}
+	return r.queries
+}
+
+// InTx implements graph.Repository. A call inside a transaction that InTx
+// already opened runs fn in that transaction.
+func (r *GraphRepository) InTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	if _, ok := ctx.Value(txKey{r.pool}).(pgx.Tx); ok {
+		return fn(ctx)
+	}
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		return fn(context.WithValue(ctx, txKey{r.pool}, tx))
+	})
+	if isTxConflict(err) {
+		return fmt.Errorf("%w: %w", graph.ErrTxConflict, err)
+	}
+	return err
+}
+
+// SQLSTATE codes of the errors that abort a transaction which can be retried.
+const (
+	sqlStateSerializationFailure = "40001"
+	sqlStateDeadlockDetected     = "40P01"
+)
+
+// isTxConflict reports whether err is a deadlock or a serialization failure.
+func isTxConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	return pgErr.Code == sqlStateDeadlockDetected || pgErr.Code == sqlStateSerializationFailure
 }
 
 func toNode(n postgres.GraphNode) graph.Node {
@@ -96,7 +143,7 @@ func wrapNotFound(err error) error {
 
 // UpsertNode implements graph.Repository.
 func (r *GraphRepository) UpsertNode(ctx context.Context, arg graph.UpsertNodeParams) (graph.Node, error) {
-	result, err := r.queries.UpsertGraphNode(ctx, postgres.UpsertGraphNodeParams{
+	result, err := r.q(ctx).UpsertGraphNode(ctx, postgres.UpsertGraphNodeParams{
 		ExternalID:  arg.ExternalID,
 		NodeType:    arg.NodeType,
 		Data:        []byte(arg.Data),
@@ -111,7 +158,7 @@ func (r *GraphRepository) UpsertNode(ctx context.Context, arg graph.UpsertNodePa
 
 // UpdateNodeData implements graph.Repository.
 func (r *GraphRepository) UpdateNodeData(ctx context.Context, arg graph.UpdateNodeDataParams) (graph.Node, error) {
-	result, err := r.queries.UpdateGraphNodeData(ctx, postgres.UpdateGraphNodeDataParams{
+	result, err := r.q(ctx).UpdateGraphNodeData(ctx, postgres.UpdateGraphNodeDataParams{
 		NodeType:    arg.NodeType,
 		ExternalID:  arg.ExternalID,
 		Data:        []byte(arg.Data),
@@ -124,9 +171,33 @@ func (r *GraphRepository) UpdateNodeData(ctx context.Context, arg graph.UpdateNo
 	return toNode(result), nil
 }
 
+// UpdateNodeIfChanged implements graph.Repository.
+func (r *GraphRepository) UpdateNodeIfChanged(ctx context.Context, arg graph.UpdateNodeIfChangedParams) (graph.Node, bool, error) {
+	requestMetadata := arg.RequestMetadata
+	if len(requestMetadata) == 0 {
+		requestMetadata = json.RawMessage("{}")
+	}
+	result, err := r.q(ctx).UpdateGraphNodeIfChanged(ctx, postgres.UpdateGraphNodeIfChangedParams{
+		NodeType:        arg.NodeType,
+		ExternalID:      arg.ExternalID,
+		Data:            []byte(arg.Data),
+		Metadata:        []byte(arg.Metadata),
+		RequestMetadata: []byte(requestMetadata),
+		ContentHash:     toOptionalPgText(arg.ContentHash),
+		CountSighting:   arg.CountSighting,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return graph.Node{}, false, nil
+	}
+	if err != nil {
+		return graph.Node{}, false, err
+	}
+	return toNode(result), true, nil
+}
+
 // FindNode implements graph.Repository.
 func (r *GraphRepository) FindNode(ctx context.Context, arg graph.FindNodeParams) (graph.Node, error) {
-	result, err := r.queries.FindGraphNode(ctx, postgres.FindGraphNodeParams{
+	result, err := r.q(ctx).FindGraphNode(ctx, postgres.FindGraphNodeParams{
 		NodeType:   arg.NodeType,
 		ExternalID: arg.ExternalID,
 	})
@@ -138,7 +209,7 @@ func (r *GraphRepository) FindNode(ctx context.Context, arg graph.FindNodeParams
 
 // UpsertEdge implements graph.Repository.
 func (r *GraphRepository) UpsertEdge(ctx context.Context, arg graph.UpsertEdgeParams) error {
-	return r.queries.UpsertGraphEdge(ctx, postgres.UpsertGraphEdgeParams{
+	return r.q(ctx).UpsertGraphEdge(ctx, postgres.UpsertGraphEdgeParams{
 		SourceNodeID: arg.SourceNodeID,
 		TargetNodeID: arg.TargetNodeID,
 		EdgeType:     arg.EdgeType,
@@ -148,7 +219,7 @@ func (r *GraphRepository) UpsertEdge(ctx context.Context, arg graph.UpsertEdgePa
 
 // FindNodesByFieldMatch implements graph.Repository.
 func (r *GraphRepository) FindNodesByFieldMatch(ctx context.Context, arg graph.FindNodesByFieldMatchParams) ([]graph.Node, error) {
-	result, err := r.queries.FindNodesByFieldMatch(ctx, postgres.FindNodesByFieldMatchParams{
+	result, err := r.q(ctx).FindNodesByFieldMatch(ctx, postgres.FindNodesByFieldMatchParams{
 		NodeType:    arg.NodeType,
 		JsonField:   pgtype.Text{String: arg.JSONField, Valid: arg.JSONField != ""},
 		FieldValue:  pgtype.Text{String: arg.FieldValue, Valid: arg.FieldValue != ""},
@@ -165,7 +236,7 @@ func (r *GraphRepository) FindNodesByFieldMatch(ctx context.Context, arg graph.F
 
 // GetNodesByType implements graph.Repository.
 func (r *GraphRepository) GetNodesByType(ctx context.Context, arg graph.GetNodesByTypeParams) ([]graph.Node, error) {
-	result, err := r.queries.GetGraphNodesByType(ctx, postgres.GetGraphNodesByTypeParams{
+	result, err := r.q(ctx).GetGraphNodesByType(ctx, postgres.GetGraphNodesByTypeParams{
 		NodeType: arg.NodeType,
 		Offset:   arg.Offset,
 		Limit:    arg.Limit,
@@ -178,7 +249,7 @@ func (r *GraphRepository) GetNodesByType(ctx context.Context, arg graph.GetNodes
 
 // FindNodeByMetadata implements graph.Repository.
 func (r *GraphRepository) FindNodeByMetadata(ctx context.Context, arg graph.FindNodeByMetadataParams) (graph.Node, error) {
-	result, err := r.queries.FindNodeByMetadata(ctx, postgres.FindNodeByMetadataParams{
+	result, err := r.q(ctx).FindNodeByMetadata(ctx, postgres.FindNodeByMetadataParams{
 		NodeType:       arg.NodeType,
 		MetadataFilter: []byte(arg.MetadataFilter),
 	})
@@ -190,7 +261,7 @@ func (r *GraphRepository) FindNodeByMetadata(ctx context.Context, arg graph.Find
 
 // FindNodeByContentHash implements graph.Repository.
 func (r *GraphRepository) FindNodeByContentHash(ctx context.Context, arg graph.FindNodeByContentHashParams) (graph.Node, error) {
-	result, err := r.queries.FindNodeByContentHash(ctx, postgres.FindNodeByContentHashParams{
+	result, err := r.q(ctx).FindNodeByContentHash(ctx, postgres.FindNodeByContentHashParams{
 		NodeType:    arg.NodeType,
 		ContentHash: pgtype.Text{String: arg.ContentHash, Valid: arg.ContentHash != ""},
 	})
@@ -202,7 +273,7 @@ func (r *GraphRepository) FindNodeByContentHash(ctx context.Context, arg graph.F
 
 // InsertSnapshot implements graph.Repository.
 func (r *GraphRepository) InsertSnapshot(ctx context.Context, arg graph.InsertSnapshotParams) (graph.Snapshot, error) {
-	result, err := r.queries.InsertSnapshot(ctx, postgres.InsertSnapshotParams{
+	result, err := r.q(ctx).InsertSnapshot(ctx, postgres.InsertSnapshotParams{
 		NodeID:       arg.NodeID,
 		SnapshotData: []byte(arg.SnapshotData),
 		DataHash:     arg.DataHash,
@@ -215,7 +286,7 @@ func (r *GraphRepository) InsertSnapshot(ctx context.Context, arg graph.InsertSn
 
 // FindLatestSnapshotByHash implements graph.Repository.
 func (r *GraphRepository) FindLatestSnapshotByHash(ctx context.Context, arg graph.FindLatestSnapshotByHashParams) (graph.Snapshot, error) {
-	result, err := r.queries.FindLatestSnapshotByHash(ctx, postgres.FindLatestSnapshotByHashParams{
+	result, err := r.q(ctx).FindLatestSnapshotByHash(ctx, postgres.FindLatestSnapshotByHashParams{
 		NodeID:   arg.NodeID,
 		DataHash: arg.DataHash,
 	})
@@ -227,7 +298,7 @@ func (r *GraphRepository) FindLatestSnapshotByHash(ctx context.Context, arg grap
 
 // InsertSnapshotMetadata implements graph.Repository.
 func (r *GraphRepository) InsertSnapshotMetadata(ctx context.Context, arg graph.InsertSnapshotMetadataParams) (graph.SnapshotMetadata, error) {
-	result, err := r.queries.InsertSnapshotMetadata(ctx, postgres.InsertSnapshotMetadataParams{
+	result, err := r.q(ctx).InsertSnapshotMetadata(ctx, postgres.InsertSnapshotMetadataParams{
 		SnapshotID: arg.SnapshotID,
 		Metadata:   []byte(arg.Metadata),
 	})
@@ -244,7 +315,7 @@ func (r *GraphRepository) InsertSnapshotMetadata(ctx context.Context, arg graph.
 
 // GetLatestSnapshot implements graph.Repository.
 func (r *GraphRepository) GetLatestSnapshot(ctx context.Context, nodeID int64) (graph.Snapshot, error) {
-	result, err := r.queries.GetLatestSnapshot(ctx, nodeID)
+	result, err := r.q(ctx).GetLatestSnapshot(ctx, nodeID)
 	if err != nil {
 		return graph.Snapshot{}, wrapNotFound(err)
 	}
@@ -253,7 +324,7 @@ func (r *GraphRepository) GetLatestSnapshot(ctx context.Context, nodeID int64) (
 
 // CleanupExpiredSnapshots implements graph.Repository.
 func (r *GraphRepository) CleanupExpiredSnapshots(ctx context.Context, arg graph.CleanupExpiredSnapshotsParams) error {
-	return r.queries.CleanupExpiredSnapshots(ctx, postgres.CleanupExpiredSnapshotsParams{
+	return r.q(ctx).CleanupExpiredSnapshots(ctx, postgres.CleanupExpiredSnapshotsParams{
 		NodeID:        arg.NodeID,
 		RetentionDays: arg.RetentionDays,
 	})
@@ -308,7 +379,7 @@ func toNodeWithLatestSnapshot(r nodeWithSnapshotFields) graph.NodeWithLatestSnap
 
 // GetNodeWithLatestSnapshot implements graph.Repository.
 func (r *GraphRepository) GetNodeWithLatestSnapshot(ctx context.Context, arg graph.GetNodeWithLatestSnapshotParams) (graph.NodeWithLatestSnapshot, error) {
-	result, err := r.queries.GetNodeWithLatestSnapshot(ctx, postgres.GetNodeWithLatestSnapshotParams{
+	result, err := r.q(ctx).GetNodeWithLatestSnapshot(ctx, postgres.GetNodeWithLatestSnapshotParams{
 		NodeType:   arg.NodeType,
 		ExternalID: arg.ExternalID,
 	})
@@ -333,7 +404,7 @@ func (r *GraphRepository) GetNodeWithLatestSnapshot(ctx context.Context, arg gra
 
 // ListNodes implements graph.Repository.
 func (r *GraphRepository) ListNodes(ctx context.Context, arg graph.ListNodesParams) ([]graph.NodeWithLatestSnapshot, error) {
-	rows, err := r.queries.ListNodes(ctx, postgres.ListNodesParams{
+	rows, err := r.q(ctx).ListNodes(ctx, postgres.ListNodesParams{
 		NodeTypes: arg.NodeTypes,
 		Limit:     arg.Limit,
 		Offset:    arg.Offset,
@@ -363,7 +434,7 @@ func (r *GraphRepository) ListNodes(ctx context.Context, arg graph.ListNodesPara
 
 // ListNodesBySnapshotMetadata implements graph.Repository.
 func (r *GraphRepository) ListNodesBySnapshotMetadata(ctx context.Context, arg graph.ListNodesBySnapshotMetadataParams) ([]graph.NodeWithLatestSnapshot, error) {
-	rows, err := r.queries.ListNodesBySnapshotMetadata(ctx, postgres.ListNodesBySnapshotMetadataParams{
+	rows, err := r.q(ctx).ListNodesBySnapshotMetadata(ctx, postgres.ListNodesBySnapshotMetadataParams{
 		MetadataFilter: []byte(arg.MetadataFilter),
 		NodeTypes:      arg.NodeTypes,
 		Limit:          arg.Limit,
@@ -395,7 +466,7 @@ func (r *GraphRepository) ListNodesBySnapshotMetadata(ctx context.Context, arg g
 
 // GetSnapshotsByNode implements graph.Repository.
 func (r *GraphRepository) GetSnapshotsByNode(ctx context.Context, arg graph.GetSnapshotsByNodeParams) ([]graph.Snapshot, error) {
-	result, err := r.queries.GetSnapshotsByNode(ctx, postgres.GetSnapshotsByNodeParams{
+	result, err := r.q(ctx).GetSnapshotsByNode(ctx, postgres.GetSnapshotsByNodeParams{
 		NodeID: arg.NodeID,
 		Offset: arg.Offset,
 		Limit:  arg.Limit,

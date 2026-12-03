@@ -9,6 +9,10 @@ import (
 // ErrNotFound is a domain sentinel error returned when a requested entity does not exist.
 var ErrNotFound = errors.New("not found")
 
+// ErrTxConflict marks a transaction that the database aborted because of a
+// deadlock or a serialization failure. The work can be retried.
+var ErrTxConflict = errors.New("transaction conflict")
+
 // Node represents a node in the entity graph.
 type Node struct {
 	ID             int64           `json:"id"`
@@ -114,6 +118,22 @@ type UpdateNodeDataParams struct {
 	Data        json.RawMessage
 	Metadata    json.RawMessage
 	ContentHash *string
+}
+
+// UpdateNodeIfChangedParams contains parameters for a conditional node update.
+type UpdateNodeIfChangedParams struct {
+	NodeType   string
+	ExternalID string
+	Data       json.RawMessage
+	// Metadata is the entity-level metadata. A change to it is a node change.
+	Metadata json.RawMessage
+	// RequestMetadata is the request-level metadata (for example run_id). It
+	// changes on every ingestion run, so it is written only together with a
+	// node change or a last_seen_ts refresh.
+	RequestMetadata json.RawMessage
+	ContentHash     *string
+	// CountSighting increments duplicate_count when the update writes.
+	CountSighting bool
 }
 
 // FindNodeParams contains parameters for finding a graph node.

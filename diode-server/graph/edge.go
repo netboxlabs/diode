@@ -13,25 +13,24 @@ import (
 )
 
 // createEdgesForNode extracts and creates all edges for a node.
-func (s *Service) createEdgesForNode(ctx context.Context, entity *diodepb.Entity, node *Node, nodeType, externalID string) {
+// A failed edge write fails the node, because it aborts the surrounding transaction.
+func (s *Service) createEdgesForNode(ctx context.Context, entity *diodepb.Entity, node *Node, nodeType, externalID string) error {
 	edges, err := s.extractEdgesRecursively(ctx, entity, node)
 	if err != nil {
 		s.logger.Warn("failed to extract edges recursively",
 			"node_type", nodeType,
 			"external_id", externalID,
 			"error", err)
-		return
+		return nil
 	}
 
 	for _, edge := range edges {
 		if err := s.upsertEdge(ctx, edge); err != nil {
-			s.logger.Warn("failed to create edge",
-				"source_id", edge.SourceNodeID,
-				"target_id", edge.TargetNodeID,
-				"edge_type", edge.EdgeType,
-				"error", err)
+			return fmt.Errorf("creating edge %s from node %d to node %d: %w",
+				edge.EdgeType, edge.SourceNodeID, edge.TargetNodeID, err)
 		}
 	}
+	return nil
 }
 
 // extractEdgesRecursively finds all relationships within the entity and creates edges recursively

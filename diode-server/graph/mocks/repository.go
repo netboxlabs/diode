@@ -588,6 +588,53 @@ func (_c *Repository_GetSnapshotsByNode_Call) RunAndReturn(run func(context.Cont
 	return _c
 }
 
+// InTx provides a mock function with given fields: ctx, fn
+func (_m *Repository) InTx(ctx context.Context, fn func(context.Context) error) error {
+	ret := _m.Called(ctx, fn)
+
+	if len(ret) == 0 {
+		panic("no return value specified for InTx")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, func(context.Context) error) error); ok {
+		r0 = rf(ctx, fn)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// Repository_InTx_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'InTx'
+type Repository_InTx_Call struct {
+	*mock.Call
+}
+
+// InTx is a helper method to define mock.On call
+//   - ctx context.Context
+//   - fn func(context.Context) error
+func (_e *Repository_Expecter) InTx(ctx interface{}, fn interface{}) *Repository_InTx_Call {
+	return &Repository_InTx_Call{Call: _e.mock.On("InTx", ctx, fn)}
+}
+
+func (_c *Repository_InTx_Call) Run(run func(ctx context.Context, fn func(context.Context) error)) *Repository_InTx_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(func(context.Context) error))
+	})
+	return _c
+}
+
+func (_c *Repository_InTx_Call) Return(_a0 error) *Repository_InTx_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *Repository_InTx_Call) RunAndReturn(run func(context.Context, func(context.Context) error) error) *Repository_InTx_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // InsertSnapshot provides a mock function with given fields: ctx, arg
 func (_m *Repository) InsertSnapshot(ctx context.Context, arg graph.InsertSnapshotParams) (graph.Snapshot, error) {
 	ret := _m.Called(ctx, arg)
@@ -873,6 +920,70 @@ func (_c *Repository_UpdateNodeData_Call) Return(_a0 graph.Node, _a1 error) *Rep
 }
 
 func (_c *Repository_UpdateNodeData_Call) RunAndReturn(run func(context.Context, graph.UpdateNodeDataParams) (graph.Node, error)) *Repository_UpdateNodeData_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// UpdateNodeIfChanged provides a mock function with given fields: ctx, arg
+func (_m *Repository) UpdateNodeIfChanged(ctx context.Context, arg graph.UpdateNodeIfChangedParams) (graph.Node, bool, error) {
+	ret := _m.Called(ctx, arg)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateNodeIfChanged")
+	}
+
+	var r0 graph.Node
+	var r1 bool
+	var r2 error
+	if rf, ok := ret.Get(0).(func(context.Context, graph.UpdateNodeIfChangedParams) (graph.Node, bool, error)); ok {
+		return rf(ctx, arg)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, graph.UpdateNodeIfChangedParams) graph.Node); ok {
+		r0 = rf(ctx, arg)
+	} else {
+		r0 = ret.Get(0).(graph.Node)
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, graph.UpdateNodeIfChangedParams) bool); ok {
+		r1 = rf(ctx, arg)
+	} else {
+		r1 = ret.Get(1).(bool)
+	}
+
+	if rf, ok := ret.Get(2).(func(context.Context, graph.UpdateNodeIfChangedParams) error); ok {
+		r2 = rf(ctx, arg)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
+}
+
+// Repository_UpdateNodeIfChanged_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateNodeIfChanged'
+type Repository_UpdateNodeIfChanged_Call struct {
+	*mock.Call
+}
+
+// UpdateNodeIfChanged is a helper method to define mock.On call
+//   - ctx context.Context
+//   - arg graph.UpdateNodeIfChangedParams
+func (_e *Repository_Expecter) UpdateNodeIfChanged(ctx interface{}, arg interface{}) *Repository_UpdateNodeIfChanged_Call {
+	return &Repository_UpdateNodeIfChanged_Call{Call: _e.mock.On("UpdateNodeIfChanged", ctx, arg)}
+}
+
+func (_c *Repository_UpdateNodeIfChanged_Call) Run(run func(ctx context.Context, arg graph.UpdateNodeIfChangedParams)) *Repository_UpdateNodeIfChanged_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(graph.UpdateNodeIfChangedParams))
+	})
+	return _c
+}
+
+func (_c *Repository_UpdateNodeIfChanged_Call) Return(_a0 graph.Node, _a1 bool, _a2 error) *Repository_UpdateNodeIfChanged_Call {
+	_c.Call.Return(_a0, _a1, _a2)
+	return _c
+}
+
+func (_c *Repository_UpdateNodeIfChanged_Call) RunAndReturn(run func(context.Context, graph.UpdateNodeIfChangedParams) (graph.Node, bool, error)) *Repository_UpdateNodeIfChanged_Call {
 	_c.Call.Return(run)
 	return _c
 }
