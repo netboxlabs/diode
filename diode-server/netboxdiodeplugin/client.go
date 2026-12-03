@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -86,10 +87,45 @@ type Change struct {
 	TagsResolved json.RawMessage `json:"tags_resolved,omitempty"`
 }
 
+const (
+	// BranchStatusReady is the netbox-branching status of a branch that plans can use.
+	BranchStatusReady = "ready"
+	// BranchStatusMissing is the status the plugin reports for a default branch
+	// that is set but no longer exists. Such a branch has no ID.
+	BranchStatusMissing = "missing"
+)
+
 // Branch represents a NetBox branch details
 type Branch struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Status is the netbox-branching status, or BranchStatusMissing. Plugins
+	// that predate it leave it empty.
+	Status string `json:"status,omitempty"`
+}
+
+// Usable reports whether plans can run on the branch. A branch with no status
+// comes from a plugin that does not report it and is taken as usable.
+func (b *Branch) Usable() bool {
+	return b.Status == "" || b.Status == BranchStatusReady
+}
+
+// branchUnavailableBodies are the plain-text bodies netbox-branching sends
+// with HTTP 400 when the branch header names a branch that does not exist or
+// is not ready. The second is translated, so a NetBox in another language
+// sends a body that does not match and keeps the generic error code.
+var branchUnavailableBodies = []string{
+	"Invalid branch identifier",
+	"Selected branch is not ready.",
+}
+
+// planErrorCode returns ErrCodeBranchUnavailable for a netbox-branching
+// branch rejection, and fallback for any other error response.
+func planErrorCode(statusCode int, body []byte, fallback diodeErrors.ErrorCode) diodeErrors.ErrorCode {
+	if statusCode == http.StatusBadRequest && slices.Contains(branchUnavailableBodies, strings.TrimSpace(string(body))) {
+		return diodeErrors.ErrCodeBranchUnavailable
+	}
+	return fallback
 }
 
 // Client is a NetBox Diode plugin client
@@ -369,7 +405,7 @@ func (c *Client) BulkPlan(ctx context.Context, payload BulkPlanRequest) (*BulkPl
 	c.logger.Debug("bulk plan", "statusCode", resp.StatusCode, "response", string(respBytes))
 
 	if resp.StatusCode >= http.StatusBadRequest {
-		return nil, changeset.NewError("bulk plan failed", diodeErrors.ErrCodeOpsGenerateDiff, respBytes)
+		return nil, changeset.NewError("bulk plan failed", planErrorCode(resp.StatusCode, respBytes, diodeErrors.ErrCodeOpsGenerateDiff), respBytes)
 	}
 
 	var bulkPlanResponse BulkPlanResponse
@@ -463,7 +499,7 @@ func (c *Client) BulkPlanApply(ctx context.Context, payload BulkPlanApplyRequest
 	c.logger.Debug("bulk plan-apply", "statusCode", resp.StatusCode, "response", string(respBytes))
 
 	if resp.StatusCode >= http.StatusBadRequest {
-		return nil, changeset.NewError("bulk plan-apply failed", diodeErrors.ErrCodeOpsApplyChangeSet, respBytes)
+		return nil, changeset.NewError("bulk plan-apply failed", planErrorCode(resp.StatusCode, respBytes, diodeErrors.ErrCodeOpsApplyChangeSet), respBytes)
 	}
 
 	var bulkPlanApplyResponse BulkPlanApplyResponse

@@ -69,6 +69,25 @@ type Ops struct {
 	branchLoaded bool          // true once we've recorded ANY result (success, nil, or known-absent)
 	refreshSig   chan struct{} // signal channel for on-demand refresh; buffered=1
 	startOnce    sync.Once     // guards the refresher goroutine
+
+	branchMetrics BranchMetrics // nil records no metric
+}
+
+// BranchMetrics records the state of the default branch.
+type BranchMetrics interface {
+	// SetDefaultBranchReady records whether plans can run on the default
+	// branch. It is true when the plugin does not report the branch status.
+	SetDefaultBranchReady(ctx context.Context, ready bool)
+}
+
+// OpsOption configures an Ops.
+type OpsOption func(*Ops)
+
+// WithBranchMetrics records the default branch state on each refresh.
+func WithBranchMetrics(m BranchMetrics) OpsOption {
+	return func(o *Ops) {
+		o.branchMetrics = m
+	}
 }
 
 // NewOps creates a new Ops. The background DefaultBranch refresher is NOT
@@ -76,18 +95,22 @@ type Ops struct {
 // HasBranchLoaded() reports false and both processors hold off claiming work
 // rather than plan against an unknown branch. A caller that never calls Start
 // therefore stalls reconciliation indefinitely.
-func NewOps(repository Repository, nbClient netboxdiodeplugin.NetBoxAPI, logger *slog.Logger, limits Limits) *Ops {
+func NewOps(repository Repository, nbClient netboxdiodeplugin.NetBoxAPI, logger *slog.Logger, limits Limits, opts ...OpsOption) *Ops {
 	if limits == nil {
 		limits = &DefaultLimits{}
 	}
 
-	return &Ops{
+	o := &Ops{
 		repository: repository,
 		nbClient:   nbClient,
 		logger:     logger,
 		limits:     limits,
 		refreshSig: make(chan struct{}, 1),
 	}
+	for _, opt := range opts {
+		opt(o)
+	}
+	return o
 }
 
 // Start launches the background default-branch refresher. It fetches once
@@ -148,7 +171,7 @@ func (o *Ops) fetchAndStoreBranch(ctx context.Context) bool {
 		if errors.Is(err, netboxdiodeplugin.ErrDefaultBranchNotFound) {
 			// Older plugin version — there is no default-branch endpoint.
 			// Remember nil so we don't keep retrying frivolously.
-			o.setBranch(nil)
+			o.setBranch(ctx, nil)
 			return true
 		}
 		// Transient failure (auth, network, NetBox down). Leave the
@@ -160,15 +183,27 @@ func (o *Ops) fetchAndStoreBranch(ctx context.Context) bool {
 		)
 		return false
 	}
-	o.setBranch(branch)
+	o.setBranch(ctx, branch)
 	return true
 }
 
-func (o *Ops) setBranch(b *netboxdiodeplugin.Branch) {
+func (o *Ops) setBranch(ctx context.Context, b *netboxdiodeplugin.Branch) {
 	o.branchMu.Lock()
-	defer o.branchMu.Unlock()
 	o.branch = b
 	o.branchLoaded = true
+	o.branchMu.Unlock()
+
+	ready := b == nil || b.Usable()
+	if !ready {
+		o.logger.Warn("default branch is not usable; processors hold off until it is ready or the default branch changes",
+			"branch_id", b.ID,
+			"branch_name", b.Name,
+			"status", b.Status,
+		)
+	}
+	if o.branchMetrics != nil {
+		o.branchMetrics.SetDefaultBranchReady(ctx, ready)
+	}
 }
 
 // HasBranchLoaded reports whether the refresher has successfully recorded
@@ -841,6 +876,13 @@ func (o *Ops) persistPlanApplyFailurePlaceholder(ctx context.Context, item ops.Q
 	}
 
 	return ops.BulkPlanApplyResult{IngestionLogID: item.ID, ChangeSetID: id, ChangeSet: cs, PlanErr: planErr}
+}
+
+// isBranchUnavailable reports whether err is NetBox rejecting the branch a
+// plan ran on.
+func isBranchUnavailable(err error) bool {
+	var changeSetErr *changeset.Error
+	return errors.As(err, &changeSetErr) && changeSetErr.Code == diodeErrors.ErrCodeBranchUnavailable
 }
 
 func handleChangeSetError(err error) error {
