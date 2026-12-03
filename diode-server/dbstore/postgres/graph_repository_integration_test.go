@@ -292,4 +292,62 @@ func TestGraphService_ReingestingAnUnchangedEntityWritesNoNodeOrEdge(t *testing.
 	assert.Equal(t, 2, runs)
 }
 
+// The entities of one request share nested nodes: a site that three devices
+// refer to is processed once per request, so it gets one metadata row per
+// run instead of one per device.
+func TestGraphService_RequestProcessesSharedNodesOnce(t *testing.T) {
+	pool := startMigratedPostgres(t)
+	repo := postgres.NewGraphRepository(pool)
+	svc := graph.NewService(repo, slog.New(slog.DiscardHandler))
+	ctx := context.Background()
+
+	device := func(name string) *diodepb.Entity {
+		return &diodepb.Entity{Entity: &diodepb.Entity_Device{Device: &diodepb.Device{
+			Name: ptr(name),
+			Site: &diodepb.Site{Name: "site-1"},
+		}}}
+	}
+	ingest := func(runID string) {
+		t.Helper()
+		req := svc.NewRequest(map[string]any{"run_id": runID})
+		for _, name := range []string{"dev-1", "dev-2", "dev-3"} {
+			_, err := req.UpsertEntity(ctx, device(name))
+			require.NoError(t, err)
+		}
+	}
+	metadataRows := func(nodeType string) int {
+		t.Helper()
+		var n int
+		require.NoError(t, pool.QueryRow(ctx, `
+			SELECT count(*) FROM graph_node_snapshot_metadata m
+			JOIN graph_node_snapshots s ON s.id = m.snapshot_id
+			JOIN graph_nodes n ON n.id = s.node_id
+			WHERE n.node_type = $1`, nodeType).Scan(&n))
+		return n
+	}
+
+	ingest("run-1")
+	ingest("run-2")
+	assert.Equal(t, 2, metadataRows("Site"), "one row per run")
+	assert.Equal(t, 6, metadataRows("Device"))
+
+	var sites, siteEdges int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM graph_nodes WHERE node_type = 'Site'`).Scan(&sites))
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT count(*) FROM graph_edges e JOIN graph_nodes n ON n.id = e.target_node_id
+		WHERE n.node_type = 'Site'`).Scan(&siteEdges))
+	assert.Equal(t, 1, sites)
+	assert.Equal(t, 3, siteEdges, "every device still links to the shared site")
+
+	// Each run still finds every node it saw.
+	for _, run := range []string{"run-1", "run-2"} {
+		nodes, err := repo.ListNodesBySnapshotMetadata(ctx, graph.ListNodesBySnapshotMetadataParams{
+			MetadataFilter: json.RawMessage(`{"run_id": "` + run + `"}`),
+			Limit:          100,
+		})
+		require.NoError(t, err)
+		assert.Len(t, nodes, 4, run)
+	}
+}
+
 func ptr[T any](v T) *T { return &v }
