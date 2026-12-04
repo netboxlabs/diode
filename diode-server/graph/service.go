@@ -3,6 +3,7 @@ package graph
 //go:generate go run ../cmd/protograph -proto=../../diode-proto/diode/v1/ingester.proto -output=../gen/protograph/entity_mappings.go
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,10 @@ const (
 	DefaultListLimit = 100
 	// MaxListLimit is the maximum number of nodes that can be returned in a single ListEntities call.
 	MaxListLimit = 1000
+
+	// maxUpsertAttempts bounds how often UpsertEntity runs an entity whose
+	// transaction the database aborted with a deadlock or serialization failure.
+	maxUpsertAttempts = 2
 )
 
 // EntityStore persists and queries entities in the graph.
@@ -95,15 +100,13 @@ func NewService(repo Repository, logger *slog.Logger, opts ...Option) *Service {
 }
 
 // UpsertEntity processes an entity and creates/updates its graph representation recursively.
+// All writes for the entity run in one transaction: they are all kept, or none is.
+// A transaction that the database aborts with a deadlock or serialization
+// failure is run again once.
 func (s *Service) UpsertEntity(ctx context.Context, entity *diodepb.Entity, requestMetadata ...map[string]any) (*Node, error) {
 	if entity == nil || entity.GetEntity() == nil {
 		return nil, fmt.Errorf("entity or entity content is nil")
 	}
-
-	// Clear caches for each top-level extraction
-	s.nodeCache = make(map[string]*Node)
-	s.updatedNodes = make(map[string]*Node)
-	s.seenInThisRequest = make(map[string]bool)
 
 	// Store request-level metadata for merging during entity processing
 	s.requestMetadata = nil
@@ -111,18 +114,49 @@ func (s *Service) UpsertEntity(ctx context.Context, entity *diodepb.Entity, requ
 		s.requestMetadata = requestMetadata[0]
 	}
 
-	// Recursively process the entire entity tree
-	rootNode, err := s.processEntityRecursively(ctx, entity)
-	if err != nil {
-		return nil, fmt.Errorf("processing entity tree: %w", err)
-	}
-
-	// Propagate updates to dependent nodes
-	if len(s.updatedNodes) > 0 {
-		err = s.propagateNodeUpdates(ctx)
-		if err != nil {
-			s.logger.Warn("failed to propagate node updates", "error", err)
+	var err error
+	for attempt := 1; attempt <= maxUpsertAttempts; attempt++ {
+		var rootNode *Node
+		rootNode, err = s.upsertEntityInTx(ctx, entity)
+		if err == nil {
+			return rootNode, nil
 		}
+		// Match results read in the rolled-back transaction can name nodes
+		// that it created, so they must not be reused.
+		s.resetMatcherCache()
+		if !errors.Is(err, ErrTxConflict) {
+			break
+		}
+		s.logger.Debug("entity upsert hit a transaction conflict", "attempt", attempt, "error", err)
+	}
+	return nil, err
+}
+
+// upsertEntityInTx processes the entity tree and propagates node updates in one transaction.
+func (s *Service) upsertEntityInTx(ctx context.Context, entity *diodepb.Entity) (*Node, error) {
+	var rootNode *Node
+	err := s.repo.InTx(ctx, func(ctx context.Context) error {
+		// Clear caches for each attempt, so that a retry starts clean
+		s.nodeCache = make(map[string]*Node)
+		s.updatedNodes = make(map[string]*Node)
+		s.seenInThisRequest = make(map[string]bool)
+
+		// Recursively process the entire entity tree
+		node, err := s.processEntityRecursively(ctx, entity)
+		if err != nil {
+			return fmt.Errorf("processing entity tree: %w", err)
+		}
+
+		// Propagate updates to dependent nodes
+		if err := s.propagateNodeUpdates(ctx); err != nil {
+			return fmt.Errorf("propagating node updates: %w", err)
+		}
+
+		rootNode = node
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	s.logger.Debug("entity upserted",
@@ -132,6 +166,13 @@ func (s *Service) UpsertEntity(ctx context.Context, entity *diodepb.Entity, requ
 		"nodes_updated", len(s.updatedNodes))
 
 	return rootNode, nil
+}
+
+// resetMatcherCache drops the cached match results of the entity matcher, if one is set.
+func (s *Service) resetMatcherCache() {
+	if s.entityMatcher != nil {
+		s.entityMatcher.ResetCache()
+	}
 }
 
 // ListEntities returns a paginated list of entities with optional filtering.
@@ -273,7 +314,9 @@ func (s *Service) processEntityRecursively(ctx context.Context, entity *diodepb.
 	s.nodeCache[cacheKey] = node
 
 	// Recursively process all nested entities and create edges
-	s.createEdgesForNode(ctx, entity, node, nodeType, externalID)
+	if err := s.createEdgesForNode(ctx, entity, node, nodeType, externalID); err != nil {
+		return nil, err
+	}
 
 	return node, nil
 }
@@ -299,25 +342,54 @@ func (s *Service) updateMatchedNode(ctx context.Context, bestMatch *matching.Mat
 		matchingData = entityData
 	}
 
-	// Extract metadata from entity and source
+	// Extract metadata from entity and source. The snapshot keeps the merged
+	// metadata; the node update gets the entity-level and request-level parts
+	// apart, because only a change to the entity-level part is a node change.
 	metadata, err := s.extractMetadata(entity)
 	if err != nil {
 		s.logger.Warn("failed to extract metadata", "error", err, "node_type", nodeType)
 		metadata = json.RawMessage("{}")
 	}
+	entityMetadata, err := s.extractEntityMetadata(entity)
+	if err != nil {
+		s.logger.Warn("failed to extract entity metadata", "error", err, "node_type", nodeType)
+		entityMetadata = json.RawMessage("{}")
+	}
+	requestMetadata, err := s.marshalRequestMetadata()
+	if err != nil {
+		s.logger.Warn("failed to marshal request metadata", "error", err, "node_type", nodeType)
+		requestMetadata = json.RawMessage("{}")
+	}
 
 	// Ensure source_match.diode_id is set to externalID for future lookups
 	metadata = s.ensureDiodeID(metadata, existingNode.ExternalID)
+	entityMetadata = s.ensureDiodeID(entityMetadata, existingNode.ExternalID)
 
-	// Upsert the node with appropriate duplicate count handling
-	result, err := s.upsertMatchedNodeData(ctx, nodeType, existingNode.ExternalID, matchingData, metadata, contentHash)
+	// Write the node only when the ingestion changes it, or when its
+	// last_seen_ts is due for a refresh. Count the sighting once per request.
+	requestKey := fmt.Sprintf("%s:%s", nodeType, existingNode.ExternalID)
+	updated, wrote, err := s.repo.UpdateNodeIfChanged(ctx, UpdateNodeIfChangedParams{
+		NodeType:        nodeType,
+		ExternalID:      existingNode.ExternalID,
+		Data:            matchingData,
+		Metadata:        entityMetadata,
+		RequestMetadata: requestMetadata,
+		ContentHash:     ptrIfNonEmpty(contentHash),
+		CountSighting:   !s.seenInThisRequest[requestKey],
+	})
 	if err != nil {
 		return nil, fmt.Errorf("updating matched node: %w", err)
+	}
+	s.seenInThisRequest[requestKey] = true
+
+	result := existingNode
+	if wrote {
+		result = updated
 	}
 
 	// Create snapshot with full entity data, metadata, and content hash for dedup
 	if err := s.createSnapshot(ctx, result.ID, entityData, metadata, contentHash); err != nil {
-		s.logger.Warn("failed to create entity snapshot", "error", err, "node_id", result.ID)
+		return nil, fmt.Errorf("creating snapshot for node %d: %w", result.ID, err)
 	}
 
 	node := &Node{
@@ -329,56 +401,22 @@ func (s *Service) updateMatchedNode(ctx context.Context, bestMatch *matching.Mat
 		Metadata:       result.Metadata,
 	}
 
-	// Track this node as updated for propagation
-	nodeKey := fmt.Sprintf("%s:%s", nodeType, result.ExternalID)
-	s.updatedNodes[nodeKey] = node
+	// Track the node for propagation only when its data changed. Both values
+	// come back from jsonb columns, so equal data has equal bytes.
+	if wrote && !bytes.Equal(existingNode.Data, updated.Data) {
+		nodeKey := fmt.Sprintf("%s:%s", nodeType, result.ExternalID)
+		s.updatedNodes[nodeKey] = node
+	}
 
 	s.logger.Debug("reused existing matched node",
 		"matched_node_id", *bestMatch.NodeID,
 		"confidence", float64(bestMatch.Confidence),
 		"reason", bestMatch.MatchReason,
+		"node_written", wrote,
 		"duplicate_count", node.DuplicateCount,
 		"external_id", result.ExternalID)
 
 	return node, nil
-}
-
-// upsertMatchedNodeData handles the upsert logic for a matched node, respecting duplicate count rules.
-func (s *Service) upsertMatchedNodeData(ctx context.Context, nodeType, externalID string, matchingData, metadata json.RawMessage, contentHash string) (Node, error) {
-	requestKey := fmt.Sprintf("%s:%s", nodeType, externalID)
-
-	contentHashPtr := ptrIfNonEmpty(contentHash)
-
-	if s.seenInThisRequest[requestKey] {
-		// Already seen in this request - update data but don't increment duplicate count
-		updateResult, err := s.repo.UpdateNodeData(ctx, UpdateNodeDataParams{
-			NodeType:    nodeType,
-			ExternalID:  externalID,
-			Data:        matchingData,
-			Metadata:    metadata,
-			ContentHash: contentHashPtr,
-		})
-		if err != nil {
-			return Node{}, err
-		}
-		return updateResult, nil
-	}
-
-	// First time seeing this node in this request - normal upsert with duplicate count increment
-	params := UpsertNodeParams{
-		ExternalID:  externalID,
-		NodeType:    nodeType,
-		Data:        matchingData,
-		Metadata:    metadata,
-		ContentHash: contentHashPtr,
-	}
-	result, err := s.repo.UpsertNode(ctx, params)
-	if err != nil {
-		return Node{}, err
-	}
-
-	s.seenInThisRequest[requestKey] = true
-	return result, nil
 }
 
 // upsertNode creates or updates a node, incrementing duplicate count only once per ingestion request.
@@ -439,10 +477,8 @@ func (s *Service) upsertNode(ctx context.Context, externalID, nodeType string, f
 	}
 
 	// Create snapshot with full entity data, metadata, and content hash for dedup
-	err = s.createSnapshot(ctx, result.ID, fullEntityData, metadata, contentHash)
-	if err != nil {
-		s.logger.Warn("failed to create entity snapshot", "error", err, "node_id", result.ID)
-		// Don't fail the entire operation for snapshot issues
+	if err := s.createSnapshot(ctx, result.ID, fullEntityData, metadata, contentHash); err != nil {
+		return nil, fmt.Errorf("creating snapshot for node %d: %w", result.ID, err)
 	}
 
 	return &Node{
