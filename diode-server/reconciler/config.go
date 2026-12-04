@@ -48,4 +48,10 @@ type Config struct {
 	// Entity matching configuration file path (only used when graph DB is enabled)
 	// If empty, default matching rules are used
 	EntityMatchingConfigPath string `envconfig:"ENTITY_MATCHING_CONFIG_PATH" default:""`
+
+	// GraphSnapshotHistoryRetentionDays is how many days the graph keeps
+	// snapshot history: which ingestion metadata (for example run_id) saw which
+	// entity state. graph.Service.ListEntities metadata filters find nothing
+	// older. 0 keeps it forever. Only used when graph DB is enabled.
+	GraphSnapshotHistoryRetentionDays uint16 `envconfig:"GRAPH_SNAPSHOT_HISTORY_RETENTION_DAYS" default:"7"`
 }

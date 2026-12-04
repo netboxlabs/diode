@@ -11,30 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const cleanupExpiredSnapshots = `-- name: CleanupExpiredSnapshots :exec
-DELETE FROM graph_node_snapshots outer_snap
-WHERE outer_snap.node_id = $1
-  AND outer_snap.created_at < NOW() - make_interval(days => $2::int)
-  AND outer_snap.id != (
+const deleteExpiredSnapshotSightings = `-- name: DeleteExpiredSnapshotSightings :execrows
+DELETE FROM graph_node_snapshot_sightings
+WHERE id IN (
     SELECT s.id
-    FROM graph_node_snapshots s
-    WHERE s.node_id = $1
-    ORDER BY s.sequence_number DESC
-    LIMIT 1
-  )
+    FROM graph_node_snapshot_sightings s
+    WHERE s.created_at < $1::timestamptz
+    LIMIT $2::int
+)
 `
 
-type CleanupExpiredSnapshotsParams struct {
-	NodeID        int64 `json:"node_id"`
-	RetentionDays int32 `json:"retention_days"`
+type DeleteExpiredSnapshotSightingsParams struct {
+	OlderThan pgtype.Timestamptz `json:"older_than"`
+	BatchSize int32              `json:"batch_size"`
 }
 
-// Deletes snapshots older than the specified number of days for a node,
-// but always keeps the latest snapshot regardless of age so the current entity state is never lost.
-// Associated snapshot_metadata rows are cascade-deleted.
-func (q *Queries) CleanupExpiredSnapshots(ctx context.Context, arg CleanupExpiredSnapshotsParams) error {
-	_, err := q.db.Exec(ctx, cleanupExpiredSnapshots, arg.NodeID, arg.RetentionDays)
-	return err
+// Deletes one batch of snapshot sightings created before older_than.
+func (q *Queries) DeleteExpiredSnapshotSightings(ctx context.Context, arg DeleteExpiredSnapshotSightingsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredSnapshotSightings, arg.OlderThan, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const findGraphNode = `-- name: FindGraphNode :one
@@ -680,6 +678,19 @@ func (q *Queries) GetLatestSnapshot(ctx context.Context, nodeID int64) (GraphNod
 	return i, err
 }
 
+const getNewestSnapshotMetadataCreatedAt = `-- name: GetNewestSnapshotMetadataCreatedAt :one
+SELECT created_at FROM graph_node_snapshot_metadata ORDER BY id DESC LIMIT 1
+`
+
+// Returns when the newest row of the old graph_node_snapshot_metadata table
+// was created. No row means the table is empty.
+func (q *Queries) GetNewestSnapshotMetadataCreatedAt(ctx context.Context) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getNewestSnapshotMetadataCreatedAt)
+	var created_at pgtype.Timestamptz
+	err := row.Scan(&created_at)
+	return created_at, err
+}
+
 const getNodeWithLatestSnapshot = `-- name: GetNodeWithLatestSnapshot :one
 SELECT
     n.id, n.external_id, n.node_type, n.data as matching_data, n.duplicate_count, n.last_seen_ts, n.created_at, n.updated_at, n.metadata,
@@ -1114,6 +1125,39 @@ func (q *Queries) SearchGraphNodes(ctx context.Context, arg SearchGraphNodesPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const setLocalLockTimeout = `-- name: SetLocalLockTimeout :exec
+SELECT set_config('lock_timeout', $1::text, true)
+`
+
+// Sets lock_timeout for the rest of the current transaction.
+func (q *Queries) SetLocalLockTimeout(ctx context.Context, timeout string) error {
+	_, err := q.db.Exec(ctx, setLocalLockTimeout, timeout)
+	return err
+}
+
+const truncateSnapshotMetadata = `-- name: TruncateSnapshotMetadata :exec
+TRUNCATE graph_node_snapshot_metadata
+`
+
+// Empties the old graph_node_snapshot_metadata table at once.
+func (q *Queries) TruncateSnapshotMetadata(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, truncateSnapshotMetadata)
+	return err
+}
+
+const tryLockSnapshotHistoryPrune = `-- name: TryLockSnapshotHistoryPrune :one
+SELECT pg_try_advisory_xact_lock(2, 0)
+`
+
+// Takes the transaction-scoped lock that lets one process at a time prune
+// snapshot history. Namespace 2 keeps it apart from the snapshot insert lock (1).
+func (q *Queries) TryLockSnapshotHistoryPrune(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockSnapshotHistoryPrune)
+	var pg_try_advisory_xact_lock bool
+	err := row.Scan(&pg_try_advisory_xact_lock)
+	return pg_try_advisory_xact_lock, err
 }
 
 const updateGraphNodeData = `-- name: UpdateGraphNodeData :one

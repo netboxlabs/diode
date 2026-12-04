@@ -2,6 +2,7 @@ package reconciler
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -73,6 +74,7 @@ type IngestionProcessor struct {
 	cancel             context.CancelFunc
 	mx                 sync.Mutex
 	graphService       *graph.Service // nil when ENABLE_GRAPH_DB is false
+	graphPruneInterval time.Duration  // 0 means graphHistoryPruneInterval
 }
 
 // IngestionProcessorOps represents the basic operations that the ingestion processor performs
@@ -137,6 +139,20 @@ func (p *IngestionProcessor) Start(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	p.cancel = cancel
 	p.mx.Unlock()
+	if p.graphService != nil && p.Config.GraphSnapshotHistoryRetentionDays > 0 {
+		// Stop the pruning before Start returns: callers may release the
+		// database pool as soon as it does.
+		pruneCtx, stopPrune := context.WithCancel(ctx)
+		pruneDone := make(chan struct{})
+		go func() {
+			defer close(pruneDone)
+			p.pruneGraphHistory(pruneCtx)
+		}()
+		defer func() {
+			stopPrune()
+			<-pruneDone
+		}()
+	}
 	return p.consumeIngestionStream(ctx, p.redisStreamID, p.redisConsumerGroup, fmt.Sprintf("%s-%s", p.redisConsumerGroup, p.hostname))
 }
 
@@ -463,6 +479,37 @@ func (p *IngestionProcessor) CreateIngestionLogs(ctx context.Context, ingestReq 
 	}
 
 	return errs
+}
+
+// graphHistoryPruneInterval is how often the processor prunes graph snapshot history.
+const graphHistoryPruneInterval = 5 * time.Minute
+
+// pruneGraphHistory deletes graph snapshot history older than the configured
+// retention every graphHistoryPruneInterval, until ctx ends. Every pod runs
+// it; the prune lock lets one of them work at a time.
+func (p *IngestionProcessor) pruneGraphHistory(ctx context.Context) {
+	retention := time.Duration(p.Config.GraphSnapshotHistoryRetentionDays) * 24 * time.Hour
+	ticker := time.NewTicker(cmp.Or(p.graphPruneInterval, graphHistoryPruneInterval))
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		result, err := p.graphService.PruneSnapshotHistory(ctx, retention)
+		if err != nil {
+			if ctx.Err() == nil {
+				p.logger.Warn("graph snapshot history prune failed", "error", err)
+			}
+			continue
+		}
+		if result.SightingsDeleted > 0 || result.MetadataEmptied {
+			p.logger.Info("pruned graph snapshot history",
+				"sightings_deleted", result.SightingsDeleted,
+				"snapshot_metadata_emptied", result.MetadataEmptied)
+		}
+	}
 }
 
 func decompressBrotli(data []byte) ([]byte, error) {

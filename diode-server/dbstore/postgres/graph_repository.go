@@ -313,12 +313,77 @@ func (r *GraphRepository) GetLatestSnapshot(ctx context.Context, nodeID int64) (
 	return toSnapshot(result), nil
 }
 
-// CleanupExpiredSnapshots implements graph.Repository.
-func (r *GraphRepository) CleanupExpiredSnapshots(ctx context.Context, arg graph.CleanupExpiredSnapshotsParams) error {
-	return r.q(ctx).CleanupExpiredSnapshots(ctx, postgres.CleanupExpiredSnapshotsParams{
-		NodeID:        arg.NodeID,
-		RetentionDays: arg.RetentionDays,
+// PruneSnapshotSightings implements graph.Repository. The batch runs in its
+// own transaction that holds the prune advisory lock, so pods that share the
+// database do not delete the same rows at the same time.
+func (r *GraphRepository) PruneSnapshotSightings(ctx context.Context, arg graph.PruneSnapshotSightingsParams) (graph.PruneSnapshotSightingsResult, error) {
+	var result graph.PruneSnapshotSightingsResult
+	err := r.InTx(ctx, func(ctx context.Context) error {
+		q := r.q(ctx)
+		locked, err := q.TryLockSnapshotHistoryPrune(ctx)
+		if err != nil || !locked {
+			return err
+		}
+		result.Locked = true
+		result.Deleted, err = q.DeleteExpiredSnapshotSightings(ctx, postgres.DeleteExpiredSnapshotSightingsParams{
+			OlderThan: pgtype.Timestamptz{Time: arg.OlderThan, Valid: true},
+			BatchSize: arg.BatchSize,
+		})
+		return err
 	})
+	if err != nil {
+		return graph.PruneSnapshotSightingsResult{}, err
+	}
+	return result, nil
+}
+
+// emptyMetadataLockTimeout bounds the wait for the table lock that TRUNCATE
+// needs. While TRUNCATE waits, it also holds up new readers of the table.
+const emptyMetadataLockTimeout = "2s"
+
+// EmptyExpiredSnapshotMetadata implements graph.Repository.
+func (r *GraphRepository) EmptyExpiredSnapshotMetadata(ctx context.Context, olderThan time.Time) (bool, error) {
+	var emptied bool
+	err := r.InTx(ctx, func(ctx context.Context) error {
+		q := r.q(ctx)
+		locked, err := q.TryLockSnapshotHistoryPrune(ctx)
+		if err != nil || !locked {
+			return err
+		}
+		newest, err := q.GetNewestSnapshotMetadataCreatedAt(ctx)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // already empty
+		}
+		if err != nil {
+			return err
+		}
+		if !newest.Time.Before(olderThan) {
+			return nil
+		}
+		if err := q.SetLocalLockTimeout(ctx, emptyMetadataLockTimeout); err != nil {
+			return err
+		}
+		if err := q.TruncateSnapshotMetadata(ctx); err != nil {
+			return err
+		}
+		emptied = true
+		return nil
+	})
+	if isLockNotAvailable(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return emptied, nil
+}
+
+// sqlStateLockNotAvailable is the SQLSTATE of a lock_timeout expiry.
+const sqlStateLockNotAvailable = "55P03"
+
+func isLockNotAvailable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == sqlStateLockNotAvailable
 }
 
 // nodeWithSnapshotFields is a common shape shared by GetNodeWithLatestSnapshotRow and ListNodesRow.

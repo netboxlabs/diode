@@ -247,20 +247,33 @@ WHERE node_id = $1
 ORDER BY sequence_number DESC
 LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
 
--- name: CleanupExpiredSnapshots :exec
--- Deletes snapshots older than the specified number of days for a node,
--- but always keeps the latest snapshot regardless of age so the current entity state is never lost.
--- Associated snapshot_metadata rows are cascade-deleted.
-DELETE FROM graph_node_snapshots outer_snap
-WHERE outer_snap.node_id = $1
-  AND outer_snap.created_at < NOW() - make_interval(days => sqlc.arg('retention_days')::int)
-  AND outer_snap.id != (
+-- name: TryLockSnapshotHistoryPrune :one
+-- Takes the transaction-scoped lock that lets one process at a time prune
+-- snapshot history. Namespace 2 keeps it apart from the snapshot insert lock (1).
+SELECT pg_try_advisory_xact_lock(2, 0);
+
+-- name: DeleteExpiredSnapshotSightings :execrows
+-- Deletes one batch of snapshot sightings created before older_than.
+DELETE FROM graph_node_snapshot_sightings
+WHERE id IN (
     SELECT s.id
-    FROM graph_node_snapshots s
-    WHERE s.node_id = $1
-    ORDER BY s.sequence_number DESC
-    LIMIT 1
-  );
+    FROM graph_node_snapshot_sightings s
+    WHERE s.created_at < sqlc.arg('older_than')::timestamptz
+    LIMIT sqlc.arg('batch_size')::int
+);
+
+-- name: GetNewestSnapshotMetadataCreatedAt :one
+-- Returns when the newest row of the old graph_node_snapshot_metadata table
+-- was created. No row means the table is empty.
+SELECT created_at FROM graph_node_snapshot_metadata ORDER BY id DESC LIMIT 1;
+
+-- name: SetLocalLockTimeout :exec
+-- Sets lock_timeout for the rest of the current transaction.
+SELECT set_config('lock_timeout', sqlc.arg('timeout')::text, true);
+
+-- name: TruncateSnapshotMetadata :exec
+-- Empties the old graph_node_snapshot_metadata table at once.
+TRUNCATE graph_node_snapshot_metadata;
 
 -- name: GetNodeWithLatestSnapshot :one
 -- Note: snapshot fields use COALESCE defaults for NULL safety when no snapshot exists

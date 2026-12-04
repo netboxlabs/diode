@@ -2,6 +2,7 @@ package graph
 
 import (
 	"context"
+	"time"
 )
 
 // Transactor runs work in one database transaction.
@@ -45,7 +46,20 @@ type SnapshotWriter interface {
 	// RecordSnapshotMetadata records that an ingestion saw a snapshot with
 	// this metadata. A repeat of the same pair does not add a row.
 	RecordSnapshotMetadata(ctx context.Context, arg RecordSnapshotMetadataParams) error
-	CleanupExpiredSnapshots(ctx context.Context, arg CleanupExpiredSnapshotsParams) error
+}
+
+// SnapshotPruner deletes expired snapshot history. Only one process prunes
+// at a time: a call made while another process holds the prune lock deletes
+// nothing.
+type SnapshotPruner interface {
+	// PruneSnapshotSightings deletes one batch of snapshot sightings created
+	// before OlderThan. Locked is false when another process held the lock.
+	PruneSnapshotSightings(ctx context.Context, arg PruneSnapshotSightingsParams) (PruneSnapshotSightingsResult, error)
+	// EmptyExpiredSnapshotMetadata empties the old graph_node_snapshot_metadata
+	// table when its newest row was created before olderThan. It reports
+	// whether it emptied the table. When the table lock is not free at once,
+	// it does nothing and returns false, so that a later call tries again.
+	EmptyExpiredSnapshotMetadata(ctx context.Context, olderThan time.Time) (bool, error)
 }
 
 // SnapshotReader queries snapshots.
@@ -66,4 +80,5 @@ type Repository interface {
 	EdgeWriter
 	SnapshotWriter
 	SnapshotReader
+	SnapshotPruner
 }

@@ -20,9 +20,6 @@ import (
 )
 
 const (
-	// DefaultSnapshotRetentionDays is the default snapshot retention period in days.
-	// 0 means no pruning (retain all snapshots).
-	DefaultSnapshotRetentionDays = 0
 	// ContentHashMatchConfidence is the confidence score for content hash matches
 	ContentHashMatchConfidence = 0.9
 
@@ -47,18 +44,19 @@ var _ EntityStore = (*Service)(nil)
 
 // Service handles extraction and persistence of entity relationships.
 // A Service is not safe for concurrent use; each goroutine should use its own
-// instance, or calls to UpsertEntity must be serialized.
+// instance, or calls to UpsertEntity must be serialized. PruneSnapshotHistory
+// is the exception: it uses only the repository, so it is safe to call while
+// UpsertEntity runs.
 type Service struct {
-	repo                  Repository
-	logger                *slog.Logger
-	nodeCache             map[string]*Node       // Cache for deduplication: "nodeType:externalID" -> *Node
-	entityMatcher         matching.EntityMatcher // Confidence-based entity matcher
-	updatedNodes          map[string]*Node       // Track nodes that were updated during processing
-	seenInThisRequest     map[string]bool        // Track which nodes have been seen in this ingestion request
-	matchingConfig        *matching.Config       // Entity matching configuration for extracting attributes
-	snapshotRetentionDays int                    // Snapshot retention period in days (0 = no pruning)
-	requestMetadata       map[string]any         // Request-level metadata (e.g. run_id) merged into entity metadata
-	requestNodes          map[string]*Node       // Nodes committed earlier in the current Request: "nodeType:contentHash" -> *Node
+	repo              Repository
+	logger            *slog.Logger
+	nodeCache         map[string]*Node       // Cache for deduplication: "nodeType:externalID" -> *Node
+	entityMatcher     matching.EntityMatcher // Confidence-based entity matcher
+	updatedNodes      map[string]*Node       // Track nodes that were updated during processing
+	seenInThisRequest map[string]bool        // Track which nodes have been seen in this ingestion request
+	matchingConfig    *matching.Config       // Entity matching configuration for extracting attributes
+	requestMetadata   map[string]any         // Request-level metadata (e.g. run_id) merged into entity metadata
+	requestNodes      map[string]*Node       // Nodes committed earlier in the current Request: "nodeType:contentHash" -> *Node
 }
 
 // Option configures a Service.
@@ -74,26 +72,14 @@ func WithMatchingConfig(config *matching.Config) Option {
 	return func(s *Service) { s.matchingConfig = config }
 }
 
-// WithSnapshotRetentionDays sets the snapshot retention period in days.
-// Snapshots older than this are pruned, except the latest per node is always kept.
-// Values <= 0 are ignored (the default of 0 = no pruning is used).
-func WithSnapshotRetentionDays(days int) Option {
-	return func(s *Service) {
-		if days > 0 {
-			s.snapshotRetentionDays = days
-		}
-	}
-}
-
 // NewService creates a new Service instance.
 func NewService(repo Repository, logger *slog.Logger, opts ...Option) *Service {
 	s := &Service{
-		repo:                  repo,
-		logger:                logger,
-		nodeCache:             make(map[string]*Node),
-		updatedNodes:          make(map[string]*Node),
-		seenInThisRequest:     make(map[string]bool),
-		snapshotRetentionDays: DefaultSnapshotRetentionDays,
+		repo:              repo,
+		logger:            logger,
+		nodeCache:         make(map[string]*Node),
+		updatedNodes:      make(map[string]*Node),
+		seenInThisRequest: make(map[string]bool),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -529,16 +515,6 @@ func (s *Service) createSnapshot(ctx context.Context, nodeID int64, fullEntityDa
 			Metadata:   metadata,
 		}); err != nil {
 			return fmt.Errorf("recording snapshot metadata: %w", err)
-		}
-	}
-
-	// Clean up expired snapshots (0 means no pruning)
-	if s.snapshotRetentionDays > 0 {
-		if err := s.repo.CleanupExpiredSnapshots(ctx, CleanupExpiredSnapshotsParams{
-			NodeID:        nodeID,
-			RetentionDays: int32(s.snapshotRetentionDays),
-		}); err != nil {
-			s.logger.Warn("failed to cleanup expired snapshots", "error", err, "node_id", nodeID)
 		}
 	}
 
