@@ -37,14 +37,6 @@ type Snapshot struct {
 	DataHash       string          `json:"data_hash"`
 }
 
-// SnapshotMetadata represents ingestion metadata associated with a snapshot.
-type SnapshotMetadata struct {
-	ID         int64           `json:"id"`
-	SnapshotID int64           `json:"snapshot_id"`
-	Metadata   json.RawMessage `json:"metadata"`
-	CreatedAt  time.Time       `json:"created_at"`
-}
-
 // Edge represents an edge between two nodes.
 type Edge struct {
 	ID           int64           `json:"id"`
@@ -193,8 +185,8 @@ type FindLatestSnapshotByHashParams struct {
 	DataHash string
 }
 
-// InsertSnapshotMetadataParams contains parameters for inserting snapshot metadata.
-type InsertSnapshotMetadataParams struct {
+// RecordSnapshotMetadataParams contains parameters for recording snapshot metadata.
+type RecordSnapshotMetadataParams struct {
 	SnapshotID int64
 	Metadata   json.RawMessage
 }

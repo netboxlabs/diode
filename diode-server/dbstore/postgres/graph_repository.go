@@ -296,21 +296,12 @@ func (r *GraphRepository) FindLatestSnapshotByHash(ctx context.Context, arg grap
 	return toSnapshot(result), nil
 }
 
-// InsertSnapshotMetadata implements graph.Repository.
-func (r *GraphRepository) InsertSnapshotMetadata(ctx context.Context, arg graph.InsertSnapshotMetadataParams) (graph.SnapshotMetadata, error) {
-	result, err := r.q(ctx).InsertSnapshotMetadata(ctx, postgres.InsertSnapshotMetadataParams{
+// RecordSnapshotMetadata implements graph.Repository.
+func (r *GraphRepository) RecordSnapshotMetadata(ctx context.Context, arg graph.RecordSnapshotMetadataParams) error {
+	return r.q(ctx).RecordSnapshotMetadata(ctx, postgres.RecordSnapshotMetadataParams{
 		SnapshotID: arg.SnapshotID,
 		Metadata:   []byte(arg.Metadata),
 	})
-	if err != nil {
-		return graph.SnapshotMetadata{}, err
-	}
-	return graph.SnapshotMetadata{
-		ID:         result.ID,
-		SnapshotID: result.SnapshotID,
-		Metadata:   json.RawMessage(result.Metadata),
-		CreatedAt:  result.CreatedAt.Time,
-	}, nil
 }
 
 // GetLatestSnapshot implements graph.Repository.

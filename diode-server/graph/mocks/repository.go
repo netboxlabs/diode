@@ -692,63 +692,6 @@ func (_c *Repository_InsertSnapshot_Call) RunAndReturn(run func(context.Context,
 	return _c
 }
 
-// InsertSnapshotMetadata provides a mock function with given fields: ctx, arg
-func (_m *Repository) InsertSnapshotMetadata(ctx context.Context, arg graph.InsertSnapshotMetadataParams) (graph.SnapshotMetadata, error) {
-	ret := _m.Called(ctx, arg)
-
-	if len(ret) == 0 {
-		panic("no return value specified for InsertSnapshotMetadata")
-	}
-
-	var r0 graph.SnapshotMetadata
-	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, graph.InsertSnapshotMetadataParams) (graph.SnapshotMetadata, error)); ok {
-		return rf(ctx, arg)
-	}
-	if rf, ok := ret.Get(0).(func(context.Context, graph.InsertSnapshotMetadataParams) graph.SnapshotMetadata); ok {
-		r0 = rf(ctx, arg)
-	} else {
-		r0 = ret.Get(0).(graph.SnapshotMetadata)
-	}
-
-	if rf, ok := ret.Get(1).(func(context.Context, graph.InsertSnapshotMetadataParams) error); ok {
-		r1 = rf(ctx, arg)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// Repository_InsertSnapshotMetadata_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'InsertSnapshotMetadata'
-type Repository_InsertSnapshotMetadata_Call struct {
-	*mock.Call
-}
-
-// InsertSnapshotMetadata is a helper method to define mock.On call
-//   - ctx context.Context
-//   - arg graph.InsertSnapshotMetadataParams
-func (_e *Repository_Expecter) InsertSnapshotMetadata(ctx interface{}, arg interface{}) *Repository_InsertSnapshotMetadata_Call {
-	return &Repository_InsertSnapshotMetadata_Call{Call: _e.mock.On("InsertSnapshotMetadata", ctx, arg)}
-}
-
-func (_c *Repository_InsertSnapshotMetadata_Call) Run(run func(ctx context.Context, arg graph.InsertSnapshotMetadataParams)) *Repository_InsertSnapshotMetadata_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(graph.InsertSnapshotMetadataParams))
-	})
-	return _c
-}
-
-func (_c *Repository_InsertSnapshotMetadata_Call) Return(_a0 graph.SnapshotMetadata, _a1 error) *Repository_InsertSnapshotMetadata_Call {
-	_c.Call.Return(_a0, _a1)
-	return _c
-}
-
-func (_c *Repository_InsertSnapshotMetadata_Call) RunAndReturn(run func(context.Context, graph.InsertSnapshotMetadataParams) (graph.SnapshotMetadata, error)) *Repository_InsertSnapshotMetadata_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // ListNodes provides a mock function with given fields: ctx, arg
 func (_m *Repository) ListNodes(ctx context.Context, arg graph.ListNodesParams) ([]graph.NodeWithLatestSnapshot, error) {
 	ret := _m.Called(ctx, arg)
@@ -863,6 +806,53 @@ func (_c *Repository_ListNodesBySnapshotMetadata_Call) Return(_a0 []graph.NodeWi
 }
 
 func (_c *Repository_ListNodesBySnapshotMetadata_Call) RunAndReturn(run func(context.Context, graph.ListNodesBySnapshotMetadataParams) ([]graph.NodeWithLatestSnapshot, error)) *Repository_ListNodesBySnapshotMetadata_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// RecordSnapshotMetadata provides a mock function with given fields: ctx, arg
+func (_m *Repository) RecordSnapshotMetadata(ctx context.Context, arg graph.RecordSnapshotMetadataParams) error {
+	ret := _m.Called(ctx, arg)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RecordSnapshotMetadata")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, graph.RecordSnapshotMetadataParams) error); ok {
+		r0 = rf(ctx, arg)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// Repository_RecordSnapshotMetadata_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RecordSnapshotMetadata'
+type Repository_RecordSnapshotMetadata_Call struct {
+	*mock.Call
+}
+
+// RecordSnapshotMetadata is a helper method to define mock.On call
+//   - ctx context.Context
+//   - arg graph.RecordSnapshotMetadataParams
+func (_e *Repository_Expecter) RecordSnapshotMetadata(ctx interface{}, arg interface{}) *Repository_RecordSnapshotMetadata_Call {
+	return &Repository_RecordSnapshotMetadata_Call{Call: _e.mock.On("RecordSnapshotMetadata", ctx, arg)}
+}
+
+func (_c *Repository_RecordSnapshotMetadata_Call) Run(run func(ctx context.Context, arg graph.RecordSnapshotMetadataParams)) *Repository_RecordSnapshotMetadata_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(graph.RecordSnapshotMetadataParams))
+	})
+	return _c
+}
+
+func (_c *Repository_RecordSnapshotMetadata_Call) Return(_a0 error) *Repository_RecordSnapshotMetadata_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *Repository_RecordSnapshotMetadata_Call) RunAndReturn(run func(context.Context, graph.RecordSnapshotMetadataParams) error) *Repository_RecordSnapshotMetadata_Call {
 	_c.Call.Return(run)
 	return _c
 }

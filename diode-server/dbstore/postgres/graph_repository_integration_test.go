@@ -288,7 +288,7 @@ func TestGraphService_ReingestingAnUnchangedEntityWritesNoNodeOrEdge(t *testing.
 	// Each ingestion still records its run in the snapshot metadata.
 	var runs int
 	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT count(DISTINCT metadata->>'run_id') FROM graph_node_snapshot_metadata`).Scan(&runs))
+		`SELECT count(DISTINCT metadata->>'run_id') FROM graph_node_snapshot_history`).Scan(&runs))
 	assert.Equal(t, 2, runs)
 }
 
@@ -319,7 +319,7 @@ func TestGraphService_RequestProcessesSharedNodesOnce(t *testing.T) {
 		t.Helper()
 		var n int
 		require.NoError(t, pool.QueryRow(ctx, `
-			SELECT count(*) FROM graph_node_snapshot_metadata m
+			SELECT count(*) FROM graph_node_snapshot_history m
 			JOIN graph_node_snapshots s ON s.id = m.snapshot_id
 			JOIN graph_nodes n ON n.id = s.node_id
 			WHERE n.node_type = $1`, nodeType).Scan(&n))

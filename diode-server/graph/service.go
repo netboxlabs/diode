@@ -524,11 +524,11 @@ func (s *Service) createSnapshot(ctx context.Context, nodeID int64, fullEntityDa
 
 	// Record ingestion metadata for this snapshot
 	if isNonEmptyJSON(metadata) {
-		if _, err := s.repo.InsertSnapshotMetadata(ctx, InsertSnapshotMetadataParams{
+		if err := s.repo.RecordSnapshotMetadata(ctx, RecordSnapshotMetadataParams{
 			SnapshotID: snapshotID,
 			Metadata:   metadata,
 		}); err != nil {
-			return fmt.Errorf("inserting snapshot metadata: %w", err)
+			return fmt.Errorf("recording snapshot metadata: %w", err)
 		}
 	}
 

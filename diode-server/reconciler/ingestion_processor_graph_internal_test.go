@@ -43,10 +43,10 @@ func TestHandleStreamMessageSharesNestedGraphNodesWithinARequest(t *testing.T) {
 		})
 	graphRepo.EXPECT().FindLatestSnapshotByHash(mock.Anything, mock.Anything).Return(graph.Snapshot{ID: 1}, nil)
 	var snapshotMetadata []json.RawMessage
-	graphRepo.EXPECT().InsertSnapshotMetadata(mock.Anything, mock.Anything).
-		RunAndReturn(func(_ context.Context, arg graph.InsertSnapshotMetadataParams) (graph.SnapshotMetadata, error) {
+	graphRepo.EXPECT().RecordSnapshotMetadata(mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, arg graph.RecordSnapshotMetadataParams) error {
 			snapshotMetadata = append(snapshotMetadata, arg.Metadata)
-			return graph.SnapshotMetadata{}, nil
+			return nil
 		})
 	graphRepo.EXPECT().UpsertEdge(mock.Anything, mock.Anything).Return(nil)
 

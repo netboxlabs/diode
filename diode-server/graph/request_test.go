@@ -37,8 +37,8 @@ func expectNewNodes(ctx context.Context, repo *mocks.Repository) map[string]int 
 		})
 	repo.EXPECT().FindLatestSnapshotByHash(ctx, mock.AnythingOfType("graph.FindLatestSnapshotByHashParams")).
 		Return(graph.Snapshot{ID: 7}, nil)
-	repo.EXPECT().InsertSnapshotMetadata(ctx, mock.AnythingOfType("graph.InsertSnapshotMetadataParams")).
-		Return(graph.SnapshotMetadata{}, nil)
+	repo.EXPECT().RecordSnapshotMetadata(ctx, mock.AnythingOfType("graph.RecordSnapshotMetadataParams")).
+		Return(nil)
 	return writes
 }
 

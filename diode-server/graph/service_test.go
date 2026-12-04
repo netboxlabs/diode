@@ -126,8 +126,8 @@ func TestUpsertEntity_SimpleDevice(t *testing.T) {
 	repo.EXPECT().InsertSnapshot(ctx, mock.AnythingOfType("graph.InsertSnapshotParams")).
 		Return(graph.Snapshot{ID: 1}, nil).Once()
 
-	repo.EXPECT().InsertSnapshotMetadata(ctx, mock.AnythingOfType("graph.InsertSnapshotMetadataParams")).
-		Return(graph.SnapshotMetadata{}, nil).Once()
+	repo.EXPECT().RecordSnapshotMetadata(ctx, mock.AnythingOfType("graph.RecordSnapshotMetadataParams")).
+		Return(nil).Once()
 
 	_, err := gb.UpsertEntity(ctx, entity)
 	assert.NoError(t, err)
@@ -182,9 +182,9 @@ func TestUpsertEntity_DeviceWithSite(t *testing.T) {
 		return params.NodeID == 1
 	})).Return(graph.Snapshot{ID: 1}, nil).Once()
 
-	repo.EXPECT().InsertSnapshotMetadata(ctx, mock.MatchedBy(func(params graph.InsertSnapshotMetadataParams) bool {
+	repo.EXPECT().RecordSnapshotMetadata(ctx, mock.MatchedBy(func(params graph.RecordSnapshotMetadataParams) bool {
 		return params.SnapshotID == 1
-	})).Return(graph.SnapshotMetadata{}, nil).Once()
+	})).Return(nil).Once()
 
 	// Setup mock expectations for site node
 	repo.EXPECT().UpsertNode(ctx, mock.MatchedBy(func(params graph.UpsertNodeParams) bool {
@@ -205,9 +205,9 @@ func TestUpsertEntity_DeviceWithSite(t *testing.T) {
 		return params.NodeID == 2
 	})).Return(graph.Snapshot{ID: 2}, nil).Once()
 
-	repo.EXPECT().InsertSnapshotMetadata(ctx, mock.MatchedBy(func(params graph.InsertSnapshotMetadataParams) bool {
+	repo.EXPECT().RecordSnapshotMetadata(ctx, mock.MatchedBy(func(params graph.RecordSnapshotMetadataParams) bool {
 		return params.SnapshotID == 2
-	})).Return(graph.SnapshotMetadata{}, nil).Once()
+	})).Return(nil).Once()
 
 	// Setup mock expectations for edges (bidirectional)
 	repo.EXPECT().UpsertEdge(ctx, mock.MatchedBy(func(params graph.UpsertEdgeParams) bool {
@@ -964,8 +964,8 @@ func TestUpsertEntity_RequestMetadataMergedIntoUpsertNode(t *testing.T) {
 	repo.EXPECT().InsertSnapshot(ctx, mock.AnythingOfType("graph.InsertSnapshotParams")).
 		Return(graph.Snapshot{ID: 1}, nil).Once()
 
-	repo.EXPECT().InsertSnapshotMetadata(ctx, mock.AnythingOfType("graph.InsertSnapshotMetadataParams")).
-		Return(graph.SnapshotMetadata{}, nil).Once()
+	repo.EXPECT().RecordSnapshotMetadata(ctx, mock.AnythingOfType("graph.RecordSnapshotMetadataParams")).
+		Return(nil).Once()
 
 	_, err := gb.UpsertEntity(ctx, entity, map[string]any{"run_id": "ingest-run-1"})
 	require.NoError(t, err)

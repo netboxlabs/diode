@@ -82,11 +82,25 @@ type GraphNodeSnapshot struct {
 	DataHash       string             `json:"data_hash"`
 }
 
+type GraphNodeSnapshotHistory struct {
+	SnapshotID int64  `json:"snapshot_id"`
+	Metadata   []byte `json:"metadata"`
+}
+
 type GraphNodeSnapshotMetadatum struct {
 	ID         int64              `json:"id"`
 	SnapshotID int64              `json:"snapshot_id"`
 	Metadata   []byte             `json:"metadata"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
+type GraphNodeSnapshotSighting struct {
+	ID           int64              `json:"id"`
+	SnapshotID   int64              `json:"snapshot_id"`
+	Metadata     []byte             `json:"metadata"`
+	MetadataHash pgtype.UUID        `json:"metadata_hash"`
+	FirstSeenAt  pgtype.Timestamptz `json:"first_seen_at"`
+	LastSeenAt   pgtype.Timestamptz `json:"last_seen_at"`
 }
 
 type IngestionLog struct {
