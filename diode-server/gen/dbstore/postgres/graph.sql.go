@@ -861,30 +861,6 @@ func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) 
 	return i, err
 }
 
-const insertSnapshotMetadata = `-- name: InsertSnapshotMetadata :one
-INSERT INTO graph_node_snapshot_metadata (snapshot_id, metadata)
-VALUES ($1, $2)
-RETURNING id, snapshot_id, metadata, created_at
-`
-
-type InsertSnapshotMetadataParams struct {
-	SnapshotID int64  `json:"snapshot_id"`
-	Metadata   []byte `json:"metadata"`
-}
-
-// Records ingestion metadata for a snapshot (one row per ingestion event).
-func (q *Queries) InsertSnapshotMetadata(ctx context.Context, arg InsertSnapshotMetadataParams) (GraphNodeSnapshotMetadatum, error) {
-	row := q.db.QueryRow(ctx, insertSnapshotMetadata, arg.SnapshotID, arg.Metadata)
-	var i GraphNodeSnapshotMetadatum
-	err := row.Scan(
-		&i.ID,
-		&i.SnapshotID,
-		&i.Metadata,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
 const listNodes = `-- name: ListNodes :many
 SELECT
     n.id, n.external_id, n.node_type,
@@ -974,7 +950,7 @@ SELECT
 FROM graph_nodes n
 JOIN LATERAL (
     SELECT m.snapshot_id, m.metadata
-    FROM graph_node_snapshot_metadata m
+    FROM graph_node_snapshot_history m
     JOIN graph_node_snapshots s ON s.id = m.snapshot_id
     WHERE s.node_id = n.id
       AND m.metadata @> $1::jsonb
@@ -985,7 +961,7 @@ JOIN graph_node_snapshots snap ON snap.id = sm.snapshot_id
 WHERE
     n.id IN (
         SELECT DISTINCT s2.node_id
-        FROM graph_node_snapshot_metadata m2
+        FROM graph_node_snapshot_history m2
         JOIN graph_node_snapshots s2 ON s2.id = m2.snapshot_id
         WHERE m2.metadata @> $1::jsonb
     )
@@ -1018,7 +994,7 @@ type ListNodesBySnapshotMetadataRow struct {
 }
 
 // Finds nodes whose snapshots have matching metadata (e.g., run_id).
-// Starts from the metadata table to leverage the GIN index, then joins outward.
+// Starts from the snapshot history to use its GIN indexes, then joins outward.
 // Returns the entity state (snapshot) that was active at the time of the matching ingestion.
 // Uses a subquery to first identify matching nodes, then fetches full data with consistent ordering.
 func (q *Queries) ListNodesBySnapshotMetadata(ctx context.Context, arg ListNodesBySnapshotMetadataParams) ([]ListNodesBySnapshotMetadataRow, error) {
@@ -1058,6 +1034,26 @@ func (q *Queries) ListNodesBySnapshotMetadata(ctx context.Context, arg ListNodes
 		return nil, err
 	}
 	return items, nil
+}
+
+const recordSnapshotMetadata = `-- name: RecordSnapshotMetadata :exec
+INSERT INTO graph_node_snapshot_sightings (snapshot_id, metadata)
+VALUES ($1, $2)
+ON CONFLICT (snapshot_id, metadata_hash) DO NOTHING
+`
+
+type RecordSnapshotMetadataParams struct {
+	SnapshotID int64  `json:"snapshot_id"`
+	Metadata   []byte `json:"metadata"`
+}
+
+// Records that an ingestion saw a snapshot with this metadata. There is one
+// row per (snapshot, metadata) pair. A repeat sighting writes nothing and,
+// unlike DO UPDATE, locks no row, so transactions that share nested nodes do
+// not deadlock on it.
+func (q *Queries) RecordSnapshotMetadata(ctx context.Context, arg RecordSnapshotMetadataParams) error {
+	_, err := q.db.Exec(ctx, recordSnapshotMetadata, arg.SnapshotID, arg.Metadata)
+	return err
 }
 
 const searchGraphNodes = `-- name: SearchGraphNodes :many

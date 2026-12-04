@@ -126,59 +126,49 @@ func (_c *SnapshotWriter_InsertSnapshot_Call) RunAndReturn(run func(context.Cont
 	return _c
 }
 
-// InsertSnapshotMetadata provides a mock function with given fields: ctx, arg
-func (_m *SnapshotWriter) InsertSnapshotMetadata(ctx context.Context, arg graph.InsertSnapshotMetadataParams) (graph.SnapshotMetadata, error) {
+// RecordSnapshotMetadata provides a mock function with given fields: ctx, arg
+func (_m *SnapshotWriter) RecordSnapshotMetadata(ctx context.Context, arg graph.RecordSnapshotMetadataParams) error {
 	ret := _m.Called(ctx, arg)
 
 	if len(ret) == 0 {
-		panic("no return value specified for InsertSnapshotMetadata")
+		panic("no return value specified for RecordSnapshotMetadata")
 	}
 
-	var r0 graph.SnapshotMetadata
-	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, graph.InsertSnapshotMetadataParams) (graph.SnapshotMetadata, error)); ok {
-		return rf(ctx, arg)
-	}
-	if rf, ok := ret.Get(0).(func(context.Context, graph.InsertSnapshotMetadataParams) graph.SnapshotMetadata); ok {
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, graph.RecordSnapshotMetadataParams) error); ok {
 		r0 = rf(ctx, arg)
 	} else {
-		r0 = ret.Get(0).(graph.SnapshotMetadata)
+		r0 = ret.Error(0)
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, graph.InsertSnapshotMetadataParams) error); ok {
-		r1 = rf(ctx, arg)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
+	return r0
 }
 
-// SnapshotWriter_InsertSnapshotMetadata_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'InsertSnapshotMetadata'
-type SnapshotWriter_InsertSnapshotMetadata_Call struct {
+// SnapshotWriter_RecordSnapshotMetadata_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RecordSnapshotMetadata'
+type SnapshotWriter_RecordSnapshotMetadata_Call struct {
 	*mock.Call
 }
 
-// InsertSnapshotMetadata is a helper method to define mock.On call
+// RecordSnapshotMetadata is a helper method to define mock.On call
 //   - ctx context.Context
-//   - arg graph.InsertSnapshotMetadataParams
-func (_e *SnapshotWriter_Expecter) InsertSnapshotMetadata(ctx interface{}, arg interface{}) *SnapshotWriter_InsertSnapshotMetadata_Call {
-	return &SnapshotWriter_InsertSnapshotMetadata_Call{Call: _e.mock.On("InsertSnapshotMetadata", ctx, arg)}
+//   - arg graph.RecordSnapshotMetadataParams
+func (_e *SnapshotWriter_Expecter) RecordSnapshotMetadata(ctx interface{}, arg interface{}) *SnapshotWriter_RecordSnapshotMetadata_Call {
+	return &SnapshotWriter_RecordSnapshotMetadata_Call{Call: _e.mock.On("RecordSnapshotMetadata", ctx, arg)}
 }
 
-func (_c *SnapshotWriter_InsertSnapshotMetadata_Call) Run(run func(ctx context.Context, arg graph.InsertSnapshotMetadataParams)) *SnapshotWriter_InsertSnapshotMetadata_Call {
+func (_c *SnapshotWriter_RecordSnapshotMetadata_Call) Run(run func(ctx context.Context, arg graph.RecordSnapshotMetadataParams)) *SnapshotWriter_RecordSnapshotMetadata_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(graph.InsertSnapshotMetadataParams))
+		run(args[0].(context.Context), args[1].(graph.RecordSnapshotMetadataParams))
 	})
 	return _c
 }
 
-func (_c *SnapshotWriter_InsertSnapshotMetadata_Call) Return(_a0 graph.SnapshotMetadata, _a1 error) *SnapshotWriter_InsertSnapshotMetadata_Call {
-	_c.Call.Return(_a0, _a1)
+func (_c *SnapshotWriter_RecordSnapshotMetadata_Call) Return(_a0 error) *SnapshotWriter_RecordSnapshotMetadata_Call {
+	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *SnapshotWriter_InsertSnapshotMetadata_Call) RunAndReturn(run func(context.Context, graph.InsertSnapshotMetadataParams) (graph.SnapshotMetadata, error)) *SnapshotWriter_InsertSnapshotMetadata_Call {
+func (_c *SnapshotWriter_RecordSnapshotMetadata_Call) RunAndReturn(run func(context.Context, graph.RecordSnapshotMetadataParams) error) *SnapshotWriter_RecordSnapshotMetadata_Call {
 	_c.Call.Return(run)
 	return _c
 }

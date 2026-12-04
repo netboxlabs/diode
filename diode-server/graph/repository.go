@@ -42,7 +42,9 @@ type EdgeWriter interface {
 // SnapshotWriter persists snapshot mutations.
 type SnapshotWriter interface {
 	InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) (Snapshot, error)
-	InsertSnapshotMetadata(ctx context.Context, arg InsertSnapshotMetadataParams) (SnapshotMetadata, error)
+	// RecordSnapshotMetadata records that an ingestion saw a snapshot with
+	// this metadata. A repeat of the same pair does not add a row.
+	RecordSnapshotMetadata(ctx context.Context, arg RecordSnapshotMetadataParams) error
 	CleanupExpiredSnapshots(ctx context.Context, arg CleanupExpiredSnapshotsParams) error
 }
 

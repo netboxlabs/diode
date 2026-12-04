@@ -224,11 +224,14 @@ WHERE node_id = $1 AND data_hash = $2
 ORDER BY sequence_number DESC
 LIMIT 1;
 
--- name: InsertSnapshotMetadata :one
--- Records ingestion metadata for a snapshot (one row per ingestion event).
-INSERT INTO graph_node_snapshot_metadata (snapshot_id, metadata)
+-- name: RecordSnapshotMetadata :exec
+-- Records that an ingestion saw a snapshot with this metadata. There is one
+-- row per (snapshot, metadata) pair. A repeat sighting writes nothing and,
+-- unlike DO UPDATE, locks no row, so transactions that share nested nodes do
+-- not deadlock on it.
+INSERT INTO graph_node_snapshot_sightings (snapshot_id, metadata)
 VALUES ($1, $2)
-RETURNING id, snapshot_id, metadata, created_at;
+ON CONFLICT (snapshot_id, metadata_hash) DO NOTHING;
 
 -- name: GetLatestSnapshot :one
 SELECT id, node_id, snapshot_data, sequence_number, created_at, data_hash
@@ -301,7 +304,7 @@ LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
 
 -- name: ListNodesBySnapshotMetadata :many
 -- Finds nodes whose snapshots have matching metadata (e.g., run_id).
--- Starts from the metadata table to leverage the GIN index, then joins outward.
+-- Starts from the snapshot history to use its GIN indexes, then joins outward.
 -- Returns the entity state (snapshot) that was active at the time of the matching ingestion.
 -- Uses a subquery to first identify matching nodes, then fetches full data with consistent ordering.
 SELECT
@@ -315,7 +318,7 @@ SELECT
 FROM graph_nodes n
 JOIN LATERAL (
     SELECT m.snapshot_id, m.metadata
-    FROM graph_node_snapshot_metadata m
+    FROM graph_node_snapshot_history m
     JOIN graph_node_snapshots s ON s.id = m.snapshot_id
     WHERE s.node_id = n.id
       AND m.metadata @> sqlc.arg('metadata_filter')::jsonb
@@ -326,7 +329,7 @@ JOIN graph_node_snapshots snap ON snap.id = sm.snapshot_id
 WHERE
     n.id IN (
         SELECT DISTINCT s2.node_id
-        FROM graph_node_snapshot_metadata m2
+        FROM graph_node_snapshot_history m2
         JOIN graph_node_snapshots s2 ON s2.id = m2.snapshot_id
         WHERE m2.metadata @> sqlc.arg('metadata_filter')::jsonb
     )

@@ -67,8 +67,8 @@ func expectMatchedDeviceReads(ctx context.Context, repo *mocks.Repository) {
 		Return(existingDeviceNode(), nil)
 	repo.EXPECT().FindLatestSnapshotByHash(ctx, mock.AnythingOfType("graph.FindLatestSnapshotByHashParams")).
 		Return(graph.Snapshot{ID: 7, NodeID: 1}, nil)
-	repo.EXPECT().InsertSnapshotMetadata(ctx, mock.AnythingOfType("graph.InsertSnapshotMetadataParams")).
-		Return(graph.SnapshotMetadata{}, nil)
+	repo.EXPECT().RecordSnapshotMetadata(ctx, mock.AnythingOfType("graph.RecordSnapshotMetadataParams")).
+		Return(nil)
 }
 
 func TestUpsertEntity_UnchangedMatchedNodeIsNotWritten(t *testing.T) {
@@ -231,8 +231,8 @@ func TestUpsertEntity_EdgeErrorFailsTheEntity(t *testing.T) {
 		})
 	repo.EXPECT().FindLatestSnapshotByHash(ctx, mock.AnythingOfType("graph.FindLatestSnapshotByHashParams")).
 		Return(graph.Snapshot{ID: 7}, nil)
-	repo.EXPECT().InsertSnapshotMetadata(ctx, mock.AnythingOfType("graph.InsertSnapshotMetadataParams")).
-		Return(graph.SnapshotMetadata{}, nil)
+	repo.EXPECT().RecordSnapshotMetadata(ctx, mock.AnythingOfType("graph.RecordSnapshotMetadataParams")).
+		Return(nil)
 	boom := errors.New("edge insert failed")
 	repo.EXPECT().UpsertEdge(ctx, mock.AnythingOfType("graph.UpsertEdgeParams")).Return(boom).Once()
 
