@@ -44,7 +44,6 @@ func TestNewService(t *testing.T) {
 	assert.NotNil(t, gb.TestNodeCache())
 	assert.NotNil(t, gb.TestUpdatedNodes())
 	assert.NotNil(t, gb.TestSeenInThisRequest())
-	assert.Equal(t, graph.DefaultSnapshotRetentionDays, gb.TestSnapshotRetentionDays())
 	assert.Nil(t, gb.TestEntityMatcher())
 }
 
@@ -56,19 +55,6 @@ func TestNewServiceWithOptions(t *testing.T) {
 
 	assert.NotNil(t, gb)
 	assert.Nil(t, gb.TestEntityMatcher())
-}
-
-func TestWithSnapshotRetentionDays(t *testing.T) {
-	repo := newRepo()
-	logger := newTestLogger()
-
-	// Valid retention
-	gb := graph.NewService(repo, logger, graph.WithSnapshotRetentionDays(90))
-	assert.Equal(t, 90, gb.TestSnapshotRetentionDays())
-
-	// Negative falls back to default (0 = no pruning)
-	gb = graph.NewService(repo, logger, graph.WithSnapshotRetentionDays(-5))
-	assert.Equal(t, graph.DefaultSnapshotRetentionDays, gb.TestSnapshotRetentionDays())
 }
 
 func TestUpsertEntity_NilEntity(t *testing.T) {

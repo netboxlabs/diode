@@ -191,10 +191,19 @@ type RecordSnapshotMetadataParams struct {
 	Metadata   json.RawMessage
 }
 
-// CleanupExpiredSnapshotsParams contains parameters for cleaning up snapshots by age.
-type CleanupExpiredSnapshotsParams struct {
-	NodeID        int64
-	RetentionDays int32
+// PruneSnapshotSightingsParams contains parameters for one batch of snapshot sighting pruning.
+type PruneSnapshotSightingsParams struct {
+	// OlderThan is the cutoff: sightings created before it are deleted.
+	OlderThan time.Time
+	// BatchSize bounds how many rows one call deletes.
+	BatchSize int32
+}
+
+// PruneSnapshotSightingsResult reports what one batch of pruning deleted.
+type PruneSnapshotSightingsResult struct {
+	// Locked is false when another process held the prune lock, so nothing was deleted.
+	Locked  bool
+	Deleted int64
 }
 
 // GetNodeWithLatestSnapshotParams contains parameters for getting a node with its latest snapshot.

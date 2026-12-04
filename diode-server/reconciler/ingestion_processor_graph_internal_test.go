@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
@@ -112,5 +113,48 @@ func TestHandleStreamMessageSharesNestedGraphNodesWithinARequest(t *testing.T) {
 		var m map[string]any
 		require.NoError(t, json.Unmarshal(md, &m))
 		assert.Equal(t, "run-1", m["run_id"])
+	}
+}
+
+// The processor prunes graph history on its interval with the configured
+// retention, and stops when its context ends.
+func TestPruneGraphHistoryRunsUntilContextEnds(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	graphRepo := new(gm.Repository)
+	pruned := make(chan graph.PruneSnapshotSightingsParams, 10)
+	graphRepo.EXPECT().PruneSnapshotSightings(mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, arg graph.PruneSnapshotSightingsParams) (graph.PruneSnapshotSightingsResult, error) {
+			select {
+			case pruned <- arg:
+			default:
+			}
+			return graph.PruneSnapshotSightingsResult{Locked: true}, nil
+		})
+	graphRepo.EXPECT().EmptyExpiredSnapshotMetadata(mock.Anything, mock.Anything).Return(false, nil)
+
+	p := &IngestionProcessor{
+		Config:             Config{GraphSnapshotHistoryRetentionDays: 2},
+		logger:             logger,
+		graphService:       graph.NewService(graphRepo, logger),
+		graphPruneInterval: time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.pruneGraphHistory(ctx)
+	}()
+
+	select {
+	case arg := <-pruned:
+		assert.WithinDuration(t, time.Now().Add(-48*time.Hour), arg.OlderThan, time.Minute)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no prune ran")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pruning did not stop after the context ended")
 	}
 }
