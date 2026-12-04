@@ -226,13 +226,12 @@ LIMIT 1;
 
 -- name: RecordSnapshotMetadata :exec
 -- Records that an ingestion saw a snapshot with this metadata. There is one
--- row per (snapshot, metadata) pair. A repeat sighting only moves last_seen_at,
--- and at most once per hour, so most repeats write nothing.
+-- row per (snapshot, metadata) pair. A repeat sighting writes nothing and,
+-- unlike DO UPDATE, locks no row, so transactions that share nested nodes do
+-- not deadlock on it.
 INSERT INTO graph_node_snapshot_sightings (snapshot_id, metadata)
 VALUES ($1, $2)
-ON CONFLICT (snapshot_id, metadata_hash) DO UPDATE
-SET last_seen_at = NOW()
-WHERE graph_node_snapshot_sightings.last_seen_at < NOW() - INTERVAL '1 hour';
+ON CONFLICT (snapshot_id, metadata_hash) DO NOTHING;
 
 -- name: GetLatestSnapshot :one
 SELECT id, node_id, snapshot_data, sequence_number, created_at, data_hash

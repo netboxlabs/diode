@@ -36,22 +36,22 @@ func recordMetadata(t *testing.T, repo *postgres.GraphRepository, snapshotID int
 }
 
 type sightingRow struct {
-	Metadata   string
-	LastSeenAt time.Time
-	Xmin       uint32
+	Metadata  string
+	CreatedAt time.Time
+	Xmin      uint32
 }
 
 func sightingRows(t *testing.T, pool *pgxpool.Pool, snapshotID int64) []sightingRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `
-		SELECT metadata::text, last_seen_at, xmin::text::bigint
+		SELECT metadata::text, created_at, xmin::text::bigint
 		FROM graph_node_snapshot_sightings WHERE snapshot_id = $1 ORDER BY id`, snapshotID)
 	require.NoError(t, err)
 	defer rows.Close()
 	var out []sightingRow
 	for rows.Next() {
 		var r sightingRow
-		require.NoError(t, rows.Scan(&r.Metadata, &r.LastSeenAt, &r.Xmin))
+		require.NoError(t, rows.Scan(&r.Metadata, &r.CreatedAt, &r.Xmin))
 		out = append(out, r)
 	}
 	require.NoError(t, rows.Err())
@@ -79,18 +79,6 @@ func TestGraphRepository_RecordSnapshotMetadata(t *testing.T) {
 	t.Run("other metadata adds a row", func(t *testing.T) {
 		recordMetadata(t, repo, snap.ID, `{"run_id": "run-2", "policy_name": "p"}`)
 		assert.Len(t, sightingRows(t, pool, snap.ID), 2)
-	})
-
-	t.Run("a sighting after an hour moves last_seen_at", func(t *testing.T) {
-		_, err := pool.Exec(ctx, `
-			UPDATE graph_node_snapshot_sightings SET last_seen_at = NOW() - INTERVAL '2 hours'
-			WHERE snapshot_id = $1 AND metadata->>'run_id' = 'run-1'`, snap.ID)
-		require.NoError(t, err)
-
-		recordMetadata(t, repo, snap.ID, `{"run_id": "run-1", "policy_name": "p"}`)
-		rows := sightingRows(t, pool, snap.ID)
-		require.Len(t, rows, 2)
-		assert.WithinDuration(t, time.Now(), rows[0].LastSeenAt, time.Minute)
 	})
 
 	t.Run("nothing goes to the old metadata table", func(t *testing.T) {

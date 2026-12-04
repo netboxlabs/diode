@@ -99,8 +99,7 @@ type GraphNodeSnapshotSighting struct {
 	SnapshotID   int64              `json:"snapshot_id"`
 	Metadata     []byte             `json:"metadata"`
 	MetadataHash pgtype.UUID        `json:"metadata_hash"`
-	FirstSeenAt  pgtype.Timestamptz `json:"first_seen_at"`
-	LastSeenAt   pgtype.Timestamptz `json:"last_seen_at"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
 type IngestionLog struct {

@@ -1039,9 +1039,7 @@ func (q *Queries) ListNodesBySnapshotMetadata(ctx context.Context, arg ListNodes
 const recordSnapshotMetadata = `-- name: RecordSnapshotMetadata :exec
 INSERT INTO graph_node_snapshot_sightings (snapshot_id, metadata)
 VALUES ($1, $2)
-ON CONFLICT (snapshot_id, metadata_hash) DO UPDATE
-SET last_seen_at = NOW()
-WHERE graph_node_snapshot_sightings.last_seen_at < NOW() - INTERVAL '1 hour'
+ON CONFLICT (snapshot_id, metadata_hash) DO NOTHING
 `
 
 type RecordSnapshotMetadataParams struct {
@@ -1050,8 +1048,9 @@ type RecordSnapshotMetadataParams struct {
 }
 
 // Records that an ingestion saw a snapshot with this metadata. There is one
-// row per (snapshot, metadata) pair. A repeat sighting only moves last_seen_at,
-// and at most once per hour, so most repeats write nothing.
+// row per (snapshot, metadata) pair. A repeat sighting writes nothing and,
+// unlike DO UPDATE, locks no row, so transactions that share nested nodes do
+// not deadlock on it.
 func (q *Queries) RecordSnapshotMetadata(ctx context.Context, arg RecordSnapshotMetadataParams) error {
 	_, err := q.db.Exec(ctx, recordSnapshotMetadata, arg.SnapshotID, arg.Metadata)
 	return err
