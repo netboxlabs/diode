@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -57,6 +58,7 @@ type Service struct {
 	matchingConfig        *matching.Config       // Entity matching configuration for extracting attributes
 	snapshotRetentionDays int                    // Snapshot retention period in days (0 = no pruning)
 	requestMetadata       map[string]any         // Request-level metadata (e.g. run_id) merged into entity metadata
+	requestNodes          map[string]*Node       // Nodes committed earlier in the current Request: "nodeType:contentHash" -> *Node
 }
 
 // Option configures a Service.
@@ -102,23 +104,34 @@ func NewService(repo Repository, logger *slog.Logger, opts ...Option) *Service {
 // UpsertEntity processes an entity and creates/updates its graph representation recursively.
 // All writes for the entity run in one transaction: they are all kept, or none is.
 // A transaction that the database aborts with a deadlock or serialization
-// failure is run again once.
+// failure is run again once. To upsert the entities of one ingestion request,
+// use NewRequest, so that the nodes they share are processed once.
 func (s *Service) UpsertEntity(ctx context.Context, entity *diodepb.Entity, requestMetadata ...map[string]any) (*Node, error) {
+	var metadata map[string]any
+	if len(requestMetadata) > 0 {
+		metadata = requestMetadata[0]
+	}
+	return s.NewRequest(metadata).UpsertEntity(ctx, entity)
+}
+
+// upsertEntity upserts one entity of req, retrying once on a transaction conflict.
+func (s *Service) upsertEntity(ctx context.Context, req *Request, entity *diodepb.Entity) (*Node, error) {
 	if entity == nil || entity.GetEntity() == nil {
 		return nil, fmt.Errorf("entity or entity content is nil")
 	}
 
-	// Store request-level metadata for merging during entity processing
-	s.requestMetadata = nil
-	if len(requestMetadata) > 0 && requestMetadata[0] != nil {
-		s.requestMetadata = requestMetadata[0]
-	}
+	s.requestMetadata = req.metadata
+	s.requestNodes = req.nodes
+	defer func() { s.requestNodes = nil }()
 
 	var err error
 	for attempt := 1; attempt <= maxUpsertAttempts; attempt++ {
 		var rootNode *Node
 		rootNode, err = s.upsertEntityInTx(ctx, entity)
 		if err == nil {
+			// The entity's nodes are committed now, so later entities of the
+			// request can reuse them.
+			maps.Copy(req.nodes, s.nodeCache)
 			return rootNode, nil
 		}
 		// Match results read in the rolled-back transaction can name nodes
@@ -277,6 +290,15 @@ func (s *Service) processEntityRecursively(ctx context.Context, entity *diodepb.
 	cacheKey := fmt.Sprintf("%s:%s", nodeType, contentHash)
 	if cachedNode, exists := s.nodeCache[cacheKey]; exists {
 		return cachedNode, nil
+	}
+
+	// An earlier entity of the same request already processed this exact
+	// entity and its whole subtree, and committed them. Reuse the node; the
+	// caller still links it to its parent. Keep it in nodeCache so that
+	// propagation still sees its references.
+	if requestNode, exists := s.requestNodes[cacheKey]; exists {
+		s.nodeCache[cacheKey] = requestNode
+		return requestNode, nil
 	}
 
 	// Try to find existing entity match (diode_id checked first, then other metadata, then field-based, then content hash)
