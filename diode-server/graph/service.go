@@ -352,7 +352,8 @@ func (s *Service) updateMatchedNode(ctx context.Context, bestMatch *matching.Mat
 
 	// Extract metadata from entity and source. The snapshot keeps the merged
 	// metadata; the node update gets the entity-level and request-level parts
-	// apart, because only a change to the entity-level part is a node change.
+	// apart, because a change to the source_match entry of the entity-level
+	// part is a node change.
 	metadata, err := s.extractMetadata(entity)
 	if err != nil {
 		s.logger.Warn("failed to extract metadata", "error", err, "node_type", nodeType)
@@ -409,9 +410,9 @@ func (s *Service) updateMatchedNode(ctx context.Context, bestMatch *matching.Mat
 		Metadata:       result.Metadata,
 	}
 
-	// Track the node for propagation only when its data changed. Both values
-	// come back from jsonb columns, so equal data has equal bytes.
-	if wrote && !bytes.Equal(existingNode.Data, updated.Data) {
+	// Track the node for propagation only when its content changed, not when
+	// the write only refreshed last_seen_ts or metadata.
+	if wrote && contentChanged(existingNode, updated) {
 		nodeKey := fmt.Sprintf("%s:%s", nodeType, result.ExternalID)
 		s.updatedNodes[nodeKey] = node
 	}
@@ -425,6 +426,17 @@ func (s *Service) updateMatchedNode(ctx context.Context, bestMatch *matching.Mat
 		"external_id", result.ExternalID)
 
 	return node, nil
+}
+
+// contentChanged reports whether a write changed the node's content. The
+// content hash ignores metadata other than source_match, which the data can
+// hold, so it decides when both nodes have one. Otherwise the data decides:
+// both values come back from jsonb columns, so equal data has equal bytes.
+func contentChanged(before, after Node) bool {
+	if before.ContentHash != nil && after.ContentHash != nil {
+		return *before.ContentHash != *after.ContentHash
+	}
+	return !bytes.Equal(before.Data, after.Data)
 }
 
 // upsertNode creates or updates a node, incrementing duplicate count only once per ingestion request.

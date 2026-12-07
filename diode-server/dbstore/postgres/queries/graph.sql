@@ -18,13 +18,18 @@ WHERE node_type = $1 AND external_id = $2
 RETURNING id, external_id, node_type, data, duplicate_count, created_at, updated_at, last_seen_ts, metadata, content_hash;
 
 -- name: UpdateGraphNodeIfChanged :one
--- Updates an existing node only when the write changes its data, its
--- entity-level metadata or its content hash, or when last_seen_ts is more than
--- one hour old. Otherwise it returns no row, so an unchanged node is not
--- rewritten and not locked.
--- request_metadata (for example run_id) changes on every ingestion run, so it
--- is not a change by itself: it is written with a real change or with the
--- hourly refresh. Entity-level metadata wins over request_metadata.
+-- Updates an existing node only when the write changes its content, the
+-- source_match entry of its metadata, or when last_seen_ts is more than one
+-- hour old. Otherwise it returns no row, so an unchanged node is not rewritten
+-- and not locked.
+-- With a content hash, the hash decides if the content changed: like the hash,
+-- the node data can hold the entity's metadata, and only its source_match
+-- entry is content. Without a hash (a reference refresh), the data decides.
+-- Node lookups by metadata use only source_match. Other metadata, of the
+-- request or of the entity (for example run_id or job_id), can change on every
+-- ingestion run, so it is not a change by itself: it is written with a real
+-- change or with the hourly refresh. Entity-level metadata wins over
+-- request_metadata.
 -- The update_graph_nodes_updated_at trigger sets updated_at on every write.
 UPDATE graph_nodes
 SET data = sqlc.arg('data')::jsonb,
@@ -35,8 +40,8 @@ SET data = sqlc.arg('data')::jsonb,
 WHERE graph_nodes.node_type = sqlc.arg('node_type')
   AND graph_nodes.external_id = sqlc.arg('external_id')
   AND (
-    graph_nodes.data IS DISTINCT FROM sqlc.arg('data')::jsonb
-    OR graph_nodes.metadata IS DISTINCT FROM graph_nodes.metadata || sqlc.arg('metadata')::jsonb
+    (sqlc.narg('content_hash')::text IS NULL AND graph_nodes.data IS DISTINCT FROM sqlc.arg('data')::jsonb)
+    OR graph_nodes.metadata -> 'source_match' IS DISTINCT FROM (graph_nodes.metadata || sqlc.arg('metadata')::jsonb) -> 'source_match'
     OR graph_nodes.content_hash IS DISTINCT FROM COALESCE(sqlc.narg('content_hash')::text, graph_nodes.content_hash)
     OR graph_nodes.last_seen_ts IS NULL
     OR graph_nodes.last_seen_ts < NOW() - INTERVAL '1 hour'

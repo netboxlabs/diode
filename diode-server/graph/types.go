@@ -117,7 +117,9 @@ type UpdateNodeIfChangedParams struct {
 	NodeType   string
 	ExternalID string
 	Data       json.RawMessage
-	// Metadata is the entity-level metadata. A change to it is a node change.
+	// Metadata is the entity-level metadata. Only a change to its
+	// source_match entry is a node change; its other entries (for example
+	// run_id or job_id) are written like RequestMetadata.
 	Metadata json.RawMessage
 	// RequestMetadata is the request-level metadata (for example run_id). It
 	// changes on every ingestion run, so it is written only together with a

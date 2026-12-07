@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/netboxlabs/diode/diode-server/dbstore/postgres"
 	"github.com/netboxlabs/diode/diode-server/gen/diode/v1/diodepb"
@@ -163,6 +164,31 @@ func TestGraphRepository_UpdateNodeIfChanged(t *testing.T) {
 		require.NoError(t, err)
 		return node, wrote
 	}
+	updateEntityMetadata := func(data, metadata string) (graph.Node, bool) {
+		t.Helper()
+		node, wrote, err := repo.UpdateNodeIfChanged(ctx, graph.UpdateNodeIfChangedParams{
+			NodeType: "Device", ExternalID: id,
+			Data:            json.RawMessage(data),
+			Metadata:        json.RawMessage(metadata),
+			RequestMetadata: json.RawMessage(`{}`),
+			CountSighting:   true,
+		})
+		require.NoError(t, err)
+		return node, wrote
+	}
+	updateHashed := func(data, contentHash string) bool {
+		t.Helper()
+		_, wrote, err := repo.UpdateNodeIfChanged(ctx, graph.UpdateNodeIfChangedParams{
+			NodeType: "Device", ExternalID: id,
+			Data:            json.RawMessage(data),
+			Metadata:        entityMetadata,
+			RequestMetadata: json.RawMessage(`{}`),
+			ContentHash:     &contentHash,
+			CountSighting:   true,
+		})
+		require.NoError(t, err)
+		return wrote
+	}
 	xmin := func() uint32 {
 		t.Helper()
 		var v uint32
@@ -180,6 +206,14 @@ func TestGraphRepository_UpdateNodeIfChanged(t *testing.T) {
 	t.Run("only a new run_id is not a change", func(t *testing.T) {
 		_, wrote := update(`{"name": "a"}`, `{"run_id": "run-2"}`)
 		assert.False(t, wrote)
+	})
+
+	t.Run("only a new entity-level run_id is not a change", func(t *testing.T) {
+		before := xmin()
+		_, wrote := updateEntityMetadata(`{"name": "a"}`,
+			`{"job_id": "job-1", "run_id": "run-2", "source_match": {"diode_id": "dev-1"}}`)
+		assert.False(t, wrote)
+		assert.Equal(t, before, xmin(), "the row must not get a new version")
 	})
 
 	t.Run("changed data is written and counted", func(t *testing.T) {
@@ -202,6 +236,23 @@ func TestGraphRepository_UpdateNodeIfChanged(t *testing.T) {
 		assert.JSONEq(t, string(current.Data), string(node.Data))
 		assert.True(t, node.LastSeenTs.After(*current.LastSeenTs))
 		assert.JSONEq(t, `{"run_id": "run-4", "source_match": {"diode_id": "dev-1"}}`, string(node.Metadata))
+	})
+
+	t.Run("a changed source_match is written", func(t *testing.T) {
+		node, wrote := updateEntityMetadata(`{"name": "b"}`,
+			`{"source_match": {"diode_id": "dev-1", "netbox_id": 5}}`)
+		require.True(t, wrote)
+		assert.JSONEq(t, `{"run_id": "run-4", "source_match": {"diode_id": "dev-1", "netbox_id": 5}}`, string(node.Metadata))
+	})
+
+	t.Run("a new content hash is written", func(t *testing.T) {
+		assert.True(t, updateHashed(`{"device": {"name": "b", "metadata": {"run_id": "run-5"}}}`, "hash-1"))
+	})
+
+	t.Run("with the same content hash, other metadata in the data is not a change", func(t *testing.T) {
+		before := xmin()
+		assert.False(t, updateHashed(`{"device": {"name": "b", "metadata": {"run_id": "run-6"}}}`, "hash-1"))
+		assert.Equal(t, before, xmin(), "the row must not get a new version")
 	})
 
 	t.Run("a missing node writes nothing", func(t *testing.T) {
@@ -258,38 +309,150 @@ func TestGraphService_ReingestingAnUnchangedEntityWritesNoNodeOrEdge(t *testing.
 		Site: &diodepb.Site{Name: "site-1"},
 	}}}
 
-	versions := func() map[string]string {
-		t.Helper()
-		rows, err := pool.Query(ctx, `
-			SELECT 'node:' || id, xmin::text FROM graph_nodes
-			UNION ALL
-			SELECT 'edge:' || id, xmin::text FROM graph_edges`)
-		require.NoError(t, err)
-		defer rows.Close()
-		out := map[string]string{}
-		for rows.Next() {
-			var key, xmin string
-			require.NoError(t, rows.Scan(&key, &xmin))
-			out[key] = xmin
-		}
-		require.NoError(t, rows.Err())
-		return out
-	}
-
 	_, err := svc.UpsertEntity(ctx, entity, map[string]any{"run_id": "run-1"})
 	require.NoError(t, err)
-	before := versions()
+	before := rowVersions(t, pool)
 	require.Len(t, before, 4, "two nodes and two edges")
 
 	_, err = svc.UpsertEntity(ctx, entity, map[string]any{"run_id": "run-2"})
 	require.NoError(t, err)
-	assert.Equal(t, before, versions())
+	assert.Equal(t, before, rowVersions(t, pool))
 
 	// Each ingestion still records its run in the snapshot metadata.
 	var runs int
 	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT count(DISTINCT metadata->>'run_id') FROM graph_node_snapshot_history`).Scan(&runs))
 	assert.Equal(t, 2, runs)
+}
+
+// Discovery puts the run in each entity's own metadata. A new run of the same
+// data must not rewrite its nodes or edges either, and each run must still
+// find the nodes it saw.
+func TestGraphService_ReingestingWithANewEntityLevelRunWritesNoNodeOrEdge(t *testing.T) {
+	pool := startMigratedPostgres(t)
+	repo := postgres.NewGraphRepository(pool)
+	svc := graph.NewService(repo, slog.New(slog.DiscardHandler))
+	ctx := context.Background()
+
+	entity := func(runID string) *diodepb.Entity {
+		metadata, err := structpb.NewStruct(map[string]any{
+			"job_id":       "job-1",
+			"run_id":       runID,
+			"source_match": map[string]any{"netbox_id": 5},
+		})
+		require.NoError(t, err)
+		return &diodepb.Entity{Entity: &diodepb.Entity_Device{Device: &diodepb.Device{
+			Name:     ptr("dev-1"),
+			Site:     &diodepb.Site{Name: "site-1"},
+			Metadata: metadata,
+		}}}
+	}
+
+	_, err := svc.UpsertEntity(ctx, entity("run-1"))
+	require.NoError(t, err)
+	before := rowVersions(t, pool)
+	require.Len(t, before, 4, "two nodes and two edges")
+
+	_, err = svc.UpsertEntity(ctx, entity("run-2"))
+	require.NoError(t, err)
+	assert.Equal(t, before, rowVersions(t, pool))
+
+	var duplicateCount int
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT duplicate_count FROM graph_nodes WHERE node_type = 'Device'`).Scan(&duplicateCount))
+	assert.Equal(t, 1, duplicateCount)
+
+	for _, run := range []string{"run-1", "run-2"} {
+		nodes, err := repo.ListNodesBySnapshotMetadata(ctx, graph.ListNodesBySnapshotMetadataParams{
+			MetadataFilter: json.RawMessage(`{"run_id": "` + run + `"}`),
+			Limit:          100,
+		})
+		require.NoError(t, err)
+		require.Len(t, nodes, 1, run)
+		assert.Equal(t, "Device", nodes[0].NodeType, run)
+		var seen map[string]any
+		require.NoError(t, json.Unmarshal(nodes[0].SnapshotMetadata, &seen))
+		assert.Equal(t, run, seen["run_id"], "the run's own metadata, not the node's")
+	}
+}
+
+// The hourly refresh writes a node whose content did not change. That write
+// must not count as an update to propagate, or every node that refers to it
+// is rewritten too.
+func TestGraphService_RefreshWithoutContentChangeDoesNotRewriteReferencingNodes(t *testing.T) {
+	pool := startMigratedPostgres(t)
+	repo := postgres.NewGraphRepository(pool)
+	svc := graph.NewService(repo, slog.New(slog.DiscardHandler))
+	ctx := context.Background()
+
+	runMetadata := func(runID string, netboxID int) *structpb.Struct {
+		metadata, err := structpb.NewStruct(map[string]any{
+			"job_id":       "job-1",
+			"run_id":       runID,
+			"source_match": map[string]any{"netbox_id": netboxID},
+		})
+		require.NoError(t, err)
+		return metadata
+	}
+	entity := func(runID, siteDescription string) *diodepb.Entity {
+		return &diodepb.Entity{Entity: &diodepb.Entity_Device{Device: &diodepb.Device{
+			Name: ptr("dev-1"),
+			Site: &diodepb.Site{
+				Name:        "site-1",
+				Description: ptr(siteDescription),
+				Metadata:    runMetadata(runID, 1),
+			},
+			Metadata: runMetadata(runID, 5),
+		}}}
+	}
+	nodeVersion := func(nodeType string) string {
+		t.Helper()
+		var v string
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT xmin::text FROM graph_nodes WHERE node_type = $1`, nodeType).Scan(&v))
+		return v
+	}
+
+	_, err := svc.UpsertEntity(ctx, entity("run-1", "a"))
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE graph_nodes SET last_seen_ts = NOW() - INTERVAL '2 hours' WHERE node_type = 'Site'`)
+	require.NoError(t, err)
+	site, device := nodeVersion("Site"), nodeVersion("Device")
+
+	_, err = svc.UpsertEntity(ctx, entity("run-2", "a"))
+	require.NoError(t, err)
+	assert.NotEqual(t, site, nodeVersion("Site"), "the stale site is refreshed")
+	assert.Equal(t, device, nodeVersion("Device"), "the device that refers to the site is not rewritten")
+
+	// A real change to the site still updates the one device.
+	_, err = svc.UpsertEntity(ctx, entity("run-3", "b"))
+	require.NoError(t, err)
+	var devices int
+	var description string
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*), max(data->'device'->'site'->>'description') FROM graph_nodes WHERE node_type = 'Device'`).
+		Scan(&devices, &description))
+	assert.Equal(t, 1, devices)
+	assert.Equal(t, "b", description)
+}
+
+// rowVersions returns the row version (xmin) of every graph node and edge.
+func rowVersions(t *testing.T, pool *pgxpool.Pool) map[string]string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `
+		SELECT 'node:' || id, xmin::text FROM graph_nodes
+		UNION ALL
+		SELECT 'edge:' || id, xmin::text FROM graph_edges`)
+	require.NoError(t, err)
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var key, xmin string
+		require.NoError(t, rows.Scan(&key, &xmin))
+		out[key] = xmin
+	}
+	require.NoError(t, rows.Err())
+	return out
 }
 
 // The entities of one request share nested nodes: a site that three devices
