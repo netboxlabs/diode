@@ -2,33 +2,40 @@
 
 -- Switch the changing columns of ingestion_logs over to ingestion_logs_stats
 -- (created and filled by the previous migration). One transaction under an
--- exclusive lock: catch up rows written since the backfill, move the
--- triggers, drop the moved columns and their indexes, and add the
--- v_ingestion_logs view that readers use for the old row shape.
+-- exclusive lock: copy the rows written since the last catch-up, add the
+-- foreign key, move the triggers, drop the moved columns and their indexes,
+-- and add the v_ingestion_logs view that readers use for the old row shape.
+-- Nothing under the lock reads the whole table.
 --
 -- DROP COLUMN only marks the columns dropped; existing rows keep their bytes
 -- until they are rewritten (VACUUM FULL or pg_repack). New rows are narrow.
+
+-- +goose StatementBegin
+-- Large tenants set a default statement_timeout. Lift it for this
+-- migration's transaction only (SET LOCAL reverts on commit or rollback).
+SET LOCAL statement_timeout = '30min';
+-- +goose StatementEnd
+
+-- The view goes before the table lock. A reader locks the view first and
+-- ingestion_logs second; dropping the view while holding the table would
+-- wait for that reader while it waits for the table.
+DROP VIEW IF EXISTS v_deviations;
+
 LOCK TABLE ingestion_logs IN ACCESS EXCLUSIVE MODE;
 
--- Rows inserted, or committed with a lower id, after the backfill passed them.
-INSERT INTO ingestion_logs_stats (ingestion_log_id, state, error, requeued_from_state, duplicate_count,
-                                  last_seen, updated_at, object_type, ingestion_ts)
-SELECT il.id, il.state, il.error, il.requeued_from_state, il.duplicate_count, il.last_seen, il.updated_at,
-       il.object_type, il.ingestion_ts
-FROM ingestion_logs il
-WHERE NOT EXISTS (SELECT 1 FROM ingestion_logs_stats s WHERE s.ingestion_log_id = il.id);
+SELECT ingestion_logs_stats_catch_up();
 
--- Rows updated after the backfill copied them: every UPDATE moved updated_at.
-UPDATE ingestion_logs_stats s
-SET state               = il.state,
-    error               = il.error,
-    requeued_from_state = il.requeued_from_state,
-    duplicate_count     = il.duplicate_count,
-    last_seen           = il.last_seen,
-    updated_at          = il.updated_at
-FROM ingestion_logs il
-WHERE il.id = s.ingestion_log_id
-  AND il.updated_at IS DISTINCT FROM s.updated_at;
+DROP TRIGGER ingestion_logs_stats_mark_dirty ON ingestion_logs;
+DROP FUNCTION ingestion_logs_stats_mark_dirty();
+DROP FUNCTION ingestion_logs_stats_catch_up();
+DROP TABLE ingestion_logs_stats_dirty;
+
+-- NOT VALID skips the scan of both tables here. New rows are checked and
+-- deletes cascade from now on; the next migration validates the rows that
+-- exist, without this lock.
+ALTER TABLE ingestion_logs_stats
+    ADD CONSTRAINT ingestion_logs_stats_ingestion_log_id_fkey
+        FOREIGN KEY (ingestion_log_id) REFERENCES ingestion_logs (id) ON DELETE CASCADE NOT VALID;
 
 -- The updated_at and counter triggers move to the stats table. The counter
 -- functions read only state and object_type from their transition tables,
@@ -85,8 +92,6 @@ END;
 $$ LANGUAGE plpgsql;
 -- +goose StatementEnd
 
-DROP VIEW IF EXISTS v_deviations;
-
 DROP INDEX IF EXISTS idx_ingestion_logs_state_id;
 DROP INDEX IF EXISTS idx_ingestion_logs_claim_open;
 DROP INDEX IF EXISTS idx_ingestion_logs_applying;
@@ -131,8 +136,9 @@ SELECT il.id,
 FROM ingestion_logs il
 JOIN ingestion_logs_stats s ON s.ingestion_log_id = il.id;
 
--- Same columns as before the split (the ingestion_logs columns of 2025).
--- Built on the base tables so GROUP BY can rely on both primary keys.
+-- The 16 ingestion_logs columns the view has had since it was created; the
+-- columns added to ingestion_logs later were never part of it. Built on the
+-- base tables so GROUP BY can rely on both primary keys.
 CREATE VIEW v_deviations AS
 SELECT DISTINCT ON (il.id) il.id,
                            il.external_id,
@@ -164,10 +170,19 @@ ORDER BY il.id DESC, change_sets.id DESC;
 
 -- Restores the columns with their values. They come back at the end of the
 -- column list, so the physical column order differs from the pre-split one.
-LOCK TABLE ingestion_logs IN ACCESS EXCLUSIVE MODE;
+-- The copy rewrites every ingestion_logs row under the lock.
+--
+-- ingestion_logs_stats stays as it is, with nothing recording later writes,
+-- so Up fails until the backfill migration is rolled back and applied again.
+
+-- +goose StatementBegin
+SET LOCAL statement_timeout = 0;
+-- +goose StatementEnd
 
 DROP VIEW IF EXISTS v_deviations;
 DROP VIEW IF EXISTS v_ingestion_logs;
+
+LOCK TABLE ingestion_logs IN ACCESS EXCLUSIVE MODE;
 
 ALTER TABLE ingestion_logs
     ADD COLUMN state INTEGER,

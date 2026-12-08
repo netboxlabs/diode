@@ -106,7 +106,7 @@ SELECT id, external_id FROM ingestion_logs WHERE external_id = ANY(@external_ids
 -- copies of the same entity increments its row's duplicate_count by n in one
 -- statement instead of n round-trips.
 --
--- The inner SELECT ... ORDER BY id FOR UPDATE acquires row locks in the same
+-- The inner SELECT ... ORDER BY ingestion_log_id FOR UPDATE takes row locks in the same
 -- global order as ClaimQueuedIngestionLogs/ClaimQueuedForAutoApply to avoid
 -- deadlocks with concurrent claim/persist updates. The state guard is
 -- evaluated on the locked row version, so a concurrent claim (1->2 / 1->8)
