@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -41,6 +43,21 @@ func statsTestLog(name, objectType string, ingestionTs int64) *reconcilerpb.Inge
 		}}},
 	}
 }
+
+// cancelBegin cancels every `begin` statement, as a caller's deadline that
+// runs out just as a transaction starts would.
+type cancelBegin struct{}
+
+func (cancelBegin) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL != "begin" {
+		return ctx
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	return cancelled
+}
+
+func (cancelBegin) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // statsRow is the part of an ingestion log that ingestion_logs_stats holds.
 type statsRow struct {
@@ -140,29 +157,105 @@ func TestIngestionLogsStatsSplit(t *testing.T) {
 	})
 
 	t.Run("a bulk create that fails leaves no log and no stats row", func(t *testing.T) {
+		// A constraint that only one table carries fails that table's COPY.
+		// Nothing of the call may stay in either table, and the caller sees
+		// the constraint that rejected the row, not a later error of the
+		// aborted transaction.
+		for _, table := range []string{"ingestion_logs", "ingestion_logs_stats"} {
+			t.Run("rejected by "+table, func(t *testing.T) {
+				reset(t)
+				_, err := pool.Exec(ctx, fmt.Sprintf(`ALTER TABLE %s ADD CONSTRAINT reject_test_row CHECK (ingestion_ts <> 1103)`, table))
+				require.NoError(t, err)
+				t.Cleanup(func() {
+					_, err := pool.Exec(ctx, fmt.Sprintf(`ALTER TABLE %s DROP CONSTRAINT reject_test_row`, table))
+					require.NoError(t, err)
+				})
+				assertRejected := func(t *testing.T, err error) {
+					t.Helper()
+					var pgErr *pgconn.PgError
+					require.ErrorAs(t, err, &pgErr)
+					assert.Equal(t, "23514", pgErr.Code, "check_violation")
+					assert.Equal(t, table, pgErr.TableName)
+					assert.Equal(t, "reject_test_row", pgErr.ConstraintName)
+					logs, stats := tableCounts(t, pool)
+					assert.Zero(t, logs, "the ingestion_logs rows go with the failed call")
+					assert.Zero(t, stats, "the stats rows go with the failed call")
+				}
+
+				_, err = repo.BulkCreateIngestionLogs(ctx, []*reconcilerpb.IngestionLog{statsTestLog("site-late", "dcim.site", 1103)}, nil, []string{"hash-late"})
+				assertRejected(t, err)
+
+				// The same failure inside a caller's transaction leaves the rollback to the caller.
+				err = repo.WithDedupLocks(ctx, []string{"hash-late"}, func(dr ops.DedupRepository) error {
+					_, err := dr.BulkCreateIngestionLogs(ctx, []*reconcilerpb.IngestionLog{statsTestLog("site-late", "dcim.site", 1103)}, nil, []string{"hash-late"})
+					return err
+				})
+				assertRejected(t, err)
+			})
+		}
+	})
+
+	t.Run("a bulk create inside a caller's transaction rolls back with it", func(t *testing.T) {
 		reset(t)
 
-		// A constraint that only the stats table carries fails the second
-		// COPY: the ingestion_logs rows of the same call must go with it.
-		_, err := pool.Exec(ctx, `ALTER TABLE ingestion_logs_stats ADD CONSTRAINT reject_test_row CHECK (ingestion_ts <> 1103)`)
+		callerFailed := errors.New("the caller failed after the bulk create")
+		err := repo.WithDedupLocks(ctx, []string{"hash-caller"}, func(dr ops.DedupRepository) error {
+			ids, err := dr.BulkCreateIngestionLogs(ctx, []*reconcilerpb.IngestionLog{statsTestLog("site-caller", "dcim.site", 1201)}, nil, []string{"hash-caller"})
+			require.NoError(t, err)
+			require.Len(t, ids, 1)
+			return callerFailed
+		})
+		require.ErrorIs(t, err, callerFailed)
+		logs, stats := tableCounts(t, pool)
+		assert.Zero(t, logs, "the caller's rollback takes the ingestion_logs rows")
+		assert.Zero(t, stats, "the caller's rollback takes the stats rows")
+	})
+
+	t.Run("a bulk create rejected at commit leaves no log and no stats row", func(t *testing.T) {
+		reset(t)
+
+		// A deferred constraint trigger fails the transaction at COMMIT, after
+		// both COPYs succeeded.
+		_, err := pool.Exec(ctx, `CREATE FUNCTION reject_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'rejected at commit'; END $$`)
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, `CREATE CONSTRAINT TRIGGER reject_at_commit AFTER INSERT ON ingestion_logs_stats
+			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.ingestion_ts = 1203)
+			EXECUTE FUNCTION reject_at_commit()`)
 		require.NoError(t, err)
 		t.Cleanup(func() {
-			_, err := pool.Exec(ctx, `ALTER TABLE ingestion_logs_stats DROP CONSTRAINT reject_test_row`)
+			_, err := pool.Exec(ctx, `DROP TRIGGER reject_at_commit ON ingestion_logs_stats`)
+			require.NoError(t, err)
+			_, err = pool.Exec(ctx, `DROP FUNCTION reject_at_commit()`)
 			require.NoError(t, err)
 		})
-		_, err = repo.BulkCreateIngestionLogs(ctx, []*reconcilerpb.IngestionLog{statsTestLog("site-late", "dcim.site", 1103)}, nil, []string{"hash-late"})
-		require.Error(t, err)
-		logs, stats := tableCounts(t, pool)
-		assert.Zero(t, logs, "the ingestion_logs COPY must roll back with the failed stats COPY")
-		assert.Zero(t, stats)
 
-		// The same failure inside a caller's transaction leaves the rollback to the caller.
-		err = repo.WithDedupLocks(ctx, []string{"hash-late"}, func(dr ops.DedupRepository) error {
-			_, err := dr.BulkCreateIngestionLogs(ctx, []*reconcilerpb.IngestionLog{statsTestLog("site-late", "dcim.site", 1103)}, nil, []string{"hash-late"})
-			return err
-		})
-		require.Error(t, err)
-		logs, stats = tableCounts(t, pool)
+		ids, err := repo.BulkCreateIngestionLogs(ctx, []*reconcilerpb.IngestionLog{statsTestLog("site-commit", "dcim.site", 1203)}, nil, []string{"hash-commit"})
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, err, &pgErr)
+		assert.Equal(t, "rejected at commit", pgErr.Message)
+		assert.ErrorContains(t, err, "failed to commit transaction")
+		assert.Nil(t, ids)
+		logs, stats := tableCounts(t, pool)
+		assert.Zero(t, logs)
+		assert.Zero(t, stats)
+	})
+
+	t.Run("a bulk create whose transaction cannot start leaves no log and no stats row", func(t *testing.T) {
+		reset(t)
+
+		cfg := pool.Config()
+		cfg.ConnConfig.Tracer = cancelBegin{}
+		cancelling, err := pgxpool.NewWithConfig(ctx, cfg)
+		require.NoError(t, err)
+		t.Cleanup(cancelling.Close)
+
+		ids, err := postgres.NewRepository(cancelling).BulkCreateIngestionLogs(ctx,
+			[]*reconcilerpb.IngestionLog{statsTestLog("site-no-tx", "dcim.site", 1301)}, nil, []string{"hash-no-tx"})
+		require.ErrorIs(t, err, context.Canceled)
+		assert.ErrorContains(t, err, "failed to start transaction")
+		assert.Nil(t, ids)
+		logs, stats := tableCounts(t, pool)
 		assert.Zero(t, logs)
 		assert.Zero(t, stats)
 	})
@@ -274,6 +367,31 @@ func TestIngestionLogsStatsSplit(t *testing.T) {
 		assert.Equal(t, ids[logs[2].Id], applying[0].ID)
 		assert.Equal(t, "site-3", applying[0].IngestionLog.GetEntity().GetSite().GetName())
 		assertCountsMatchExact(t, pool)
+	})
+
+	t.Run("a claim returns the error a queued log carries", func(t *testing.T) {
+		reset(t)
+
+		logs := []*reconcilerpb.IngestionLog{
+			statsTestLog("site-err-1", "dcim.site", 3101),
+			statsTestLog("site-err-2", "dcim.site", 3102),
+		}
+		ids, err := repo.BulkCreateIngestionLogs(ctx, logs, nil, []string{"h1", "h2"})
+		require.NoError(t, err)
+		for _, log := range logs {
+			require.NoError(t, repo.UpdateIngestionLogStateWithError(ctx, ids[log.Id], reconcilerpb.State_QUEUED,
+				&changeset.Error{Message: "netbox rejected " + log.Id}))
+		}
+
+		claimed, err := repo.ClaimQueuedIngestionLogs(ctx, 1)
+		require.NoError(t, err)
+		require.Len(t, claimed, 1)
+		assert.Equal(t, "netbox rejected "+logs[0].Id, claimed[0].IngestionLog.GetError().GetMessage())
+
+		applying, err := repo.ClaimQueuedForAutoApply(ctx, 1)
+		require.NoError(t, err)
+		require.Len(t, applying, 1)
+		assert.Equal(t, "netbox rejected "+logs[1].Id, applying[0].IngestionLog.GetError().GetMessage())
 	})
 
 	t.Run("deleting an ingestion log cascades to its stats row and the counters", func(t *testing.T) {
