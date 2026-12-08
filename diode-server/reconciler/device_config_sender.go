@@ -36,6 +36,12 @@ const (
 	deviceConfigQueueLength     = 1024
 	deviceConfigMaxBatchEntries = 100
 	deviceConfigRequestTimeout  = 30 * time.Second
+
+	// The request body is the entities' JSON plus the keys around each entity
+	// ({"id":..,"object_type":..,"entity":..}) and around the list. Batches
+	// count both, so a full batch stays under MaxBatchBytes.
+	deviceConfigEntityOverhead  = 64
+	deviceConfigRequestOverhead = 64
 )
 
 // DeviceConfigDeliverer sends device configs to the NetBox Diode plugin.
@@ -54,7 +60,9 @@ type DeviceConfigSenderOptions struct {
 	MaxQueueBytes int64
 	// MaxBatchBytes bounds one request body. Keep it under NetBox's
 	// DATA_UPLOAD_MAX_MEMORY_SIZE (2.5 MB by default). A config larger than
-	// this is never sent.
+	// this is never sent. When NetBox, or a proxy in front of it, refuses a
+	// body as too large, the sender splits the batch and lowers its own bound
+	// to below that body's size until it restarts.
 	MaxBatchBytes int
 	// Cooldown is how long sending stops after the plugin reports that it has
 	// no config store or no device-configs endpoint.
@@ -74,6 +82,7 @@ type DeviceConfigSender struct {
 	opts        DeviceConfigSenderOptions
 	queue       chan json.RawMessage
 	queuedBytes atomic.Int64
+	batchBytes  int          // the bound collect uses; only Run's goroutine uses it
 	pausedUntil atomic.Int64 // unix nanoseconds
 	now         func() time.Time
 }
@@ -91,12 +100,13 @@ func NewDeviceConfigSender(logger *slog.Logger, client DeviceConfigDeliverer, me
 		opts.Cooldown = defaultDeviceConfigCooldown
 	}
 	return &DeviceConfigSender{
-		logger:  logger,
-		client:  client,
-		metrics: metrics,
-		opts:    opts,
-		queue:   make(chan json.RawMessage, deviceConfigQueueLength),
-		now:     time.Now,
+		logger:     logger,
+		client:     client,
+		metrics:    metrics,
+		opts:       opts,
+		queue:      make(chan json.RawMessage, deviceConfigQueueLength),
+		batchBytes: opts.MaxBatchBytes,
+		now:        time.Now,
 	}
 }
 
@@ -120,7 +130,7 @@ func (s *DeviceConfigSender) Enqueue(ctx context.Context, entity *diodepb.Entity
 		return
 	}
 	size := int64(len(data))
-	if size > int64(s.opts.MaxBatchBytes) {
+	if deviceConfigRequestOverhead+size+deviceConfigEntityOverhead > int64(s.opts.MaxBatchBytes) {
 		s.record(ctx, DeviceConfigDroppedTooLarge, 1)
 		return
 	}
@@ -141,6 +151,11 @@ func (s *DeviceConfigSender) Enqueue(ctx context.Context, entity *diodepb.Entity
 func (s *DeviceConfigSender) Run(ctx context.Context) {
 	var next json.RawMessage
 	for {
+		// A carried item skips the select below; stop here so that no batch
+		// is sent on an ended context.
+		if ctx.Err() != nil {
+			return
+		}
 		if next == nil {
 			select {
 			case <-ctx.Done():
@@ -162,16 +177,17 @@ func (s *DeviceConfigSender) Run(ctx context.Context) {
 // queue.
 func (s *DeviceConfigSender) collect(first json.RawMessage) (batch []json.RawMessage, carry json.RawMessage) {
 	batch = []json.RawMessage{first}
-	size := len(first)
+	size := batchSize(batch)
 	for len(batch) < deviceConfigMaxBatchEntries {
 		select {
 		case item := <-s.queue:
 			s.queuedBytes.Add(-int64(len(item)))
-			if size+len(item) > s.opts.MaxBatchBytes {
+			itemSize := len(item) + deviceConfigEntityOverhead
+			if size+itemSize > s.batchBytes {
 				return batch, item
 			}
 			batch = append(batch, item)
-			size += len(item)
+			size += itemSize
 		default:
 			return batch, nil
 		}
@@ -182,6 +198,11 @@ func (s *DeviceConfigSender) collect(first json.RawMessage) (batch []json.RawMes
 func (s *DeviceConfigSender) send(ctx context.Context, batch []json.RawMessage) {
 	if s.paused() {
 		s.record(ctx, DeviceConfigDroppedPaused, int64(len(batch)))
+		return
+	}
+	if len(batch) == 1 && batchSize(batch) > s.batchBytes {
+		// Larger than a body that was already refused as too large.
+		s.record(ctx, DeviceConfigRequestTooLarge, 1)
 		return
 	}
 
@@ -207,8 +228,7 @@ func (s *DeviceConfigSender) send(ctx context.Context, batch []json.RawMessage) 
 		s.pause("the netbox diode plugin has no device-configs endpoint")
 		return
 	case errors.Is(err, netboxdiodeplugin.ErrDeviceConfigsTooLarge):
-		s.logger.Warn("netbox refused a device config batch as too large; lower the batch size", "entities", count)
-		s.record(ctx, DeviceConfigRequestTooLarge, count)
+		s.tooLarge(ctx, batch)
 		return
 	case err != nil:
 		s.logger.Warn("failed to deliver device configs", "error", err, "entities", count)
@@ -232,6 +252,33 @@ func (s *DeviceConfigSender) send(ctx context.Context, batch []json.RawMessage) 
 	if byStatus[netboxdiodeplugin.DeviceConfigStatusNoHandler] > 0 {
 		s.pause("netbox has no config store installed")
 	}
+}
+
+// tooLarge handles a batch that NetBox, or a proxy in front of it, refused as
+// too large: the bound drops below the refused size, so later batches fit, and
+// the batch is sent again in halves. A single config is dropped.
+func (s *DeviceConfigSender) tooLarge(ctx context.Context, batch []json.RawMessage) {
+	if size := batchSize(batch); size <= s.batchBytes {
+		s.batchBytes = size - 1
+		s.logger.Warn("netbox refused a device config request as too large; lowering the batch size",
+			"refused_bytes", size, "batch_bytes", s.batchBytes)
+	}
+	if len(batch) == 1 {
+		s.record(ctx, DeviceConfigRequestTooLarge, 1)
+		return
+	}
+	mid := len(batch) / 2
+	s.send(ctx, batch[:mid])
+	s.send(ctx, batch[mid:])
+}
+
+// batchSize is the size of the request body that carries batch.
+func batchSize(batch []json.RawMessage) int {
+	size := deviceConfigRequestOverhead
+	for _, item := range batch {
+		size += len(item) + deviceConfigEntityOverhead
+	}
+	return size
 }
 
 func (s *DeviceConfigSender) paused() bool {

@@ -320,7 +320,7 @@ helm show values diode/diode
 | diodeReconciler.config.autoApplyChangesets | string | `"true"` | auto apply changesets |
 | diodeReconciler.config.autoApplyProcessorBatchSize | int | `50` | auto apply processor batch size |
 | diodeReconciler.config.autoApplyProcessorConcurrency | int | `1` | auto apply processor concurrency |
-| diodeReconciler.config.deviceConfigDeliveryBatchBytes | int | `2000000` | largest device config request, in bytes; keep it under NetBox's DATA_UPLOAD_MAX_MEMORY_SIZE (2.5 MB by default) |
+| diodeReconciler.config.deviceConfigDeliveryBatchBytes | int | `2000000` | largest device config request, in bytes; keep it under NetBox's DATA_UPLOAD_MAX_MEMORY_SIZE (2.5 MB by default) and any proxy body limit; a request refused as too large is split and the bound lowered until restart |
 | diodeReconciler.config.deviceConfigDeliveryCooldown | string | `"10m"` | how long device config delivery stops when NetBox has no config store or the plugin has no device-configs endpoint |
 | diodeReconciler.config.deviceConfigDeliveryEnabled | bool | `false` | send device configs to the config store installed in NetBox (configs are always removed from entities at intake) |
 | diodeReconciler.config.deviceConfigDeliveryQueueBytes | int | `67108864` | memory bound, in bytes, of device configs waiting to be sent |

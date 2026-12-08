@@ -51,7 +51,9 @@ type Config struct {
 	// DeviceConfigDeliveryQueueBytes bounds the memory of configs waiting to be sent.
 	DeviceConfigDeliveryQueueBytes int64 `envconfig:"DEVICE_CONFIG_DELIVERY_QUEUE_BYTES" default:"67108864"`
 	// DeviceConfigDeliveryBatchBytes bounds one request; keep it under NetBox's
-	// DATA_UPLOAD_MAX_MEMORY_SIZE (2.5 MB by default). Larger configs are dropped.
+	// DATA_UPLOAD_MAX_MEMORY_SIZE (2.5 MB by default) and any proxy body limit.
+	// Larger configs are dropped. A request refused as too large is split, and
+	// the bound is lowered until restart.
 	DeviceConfigDeliveryBatchBytes int `envconfig:"DEVICE_CONFIG_DELIVERY_BATCH_BYTES" default:"2000000"`
 	// DeviceConfigDeliveryCooldown is how long sending stops when NetBox has no
 	// config store or the plugin has no device-configs endpoint.

@@ -200,13 +200,11 @@ func (r *MetricRecorder) SetDefaultBranchReady(ctx context.Context, ready bool) 
 	r.mr.SetGauge(ctx, "defaultbranch.ready", value, telemetry.GetAttributesFromContext(ctx, r.contextAttributeKeys...)...)
 }
 
-// RecordDeviceConfigDelivery records device config delivery outcomes
+// RecordDeviceConfigDelivery records device config delivery outcomes. It
+// records status only: drops are counted on the ingest path, which has
+// request attributes, and plugin results on the send path, which has none.
 func (r *MetricRecorder) RecordDeviceConfigDelivery(ctx context.Context, status string, count int64) {
-	attrs := append([]attribute.KeyValue{
-		attribute.String("status", status),
-	}, telemetry.GetAttributesFromContext(ctx, r.contextAttributeKeys...)...)
-
-	r.mr.RecordCounter(ctx, "deviceconfig.delivery", count, attrs...)
+	r.mr.RecordCounter(ctx, "deviceconfig.delivery", count, attribute.String("status", status))
 }
 
 // RecordGraphUpsert records the duration of a graph entity upsert

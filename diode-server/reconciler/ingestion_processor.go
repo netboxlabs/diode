@@ -395,14 +395,17 @@ func (p *IngestionProcessor) CreateIngestionLogs(ctx context.Context, ingestReq 
 
 		// A device config is not reconciled: it leaves the entity before the
 		// hash, the ingestion log and the graph, and goes to the config store.
-		if delivery := takeDeviceConfig(v); delivery != nil && p.deviceConfigs != nil {
-			p.deviceConfigs.Enqueue(ctx, delivery)
-		}
+		// It is queued once the entity passes validation and hashing.
+		delivery := takeDeviceConfig(v)
 
 		hash, err := fingerprinter.GenerateEntityHash(v)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("failed to generate entity hash for index %d: %v", i, err))
 			continue
+		}
+
+		if delivery != nil && p.deviceConfigs != nil {
+			p.deviceConfigs.Enqueue(ctx, delivery)
 		}
 
 		ingestionLog := &reconcilerpb.IngestionLog{

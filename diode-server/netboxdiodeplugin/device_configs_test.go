@@ -1,6 +1,7 @@
 package netboxdiodeplugin_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -39,6 +40,27 @@ func newDeviceConfigsClient(t *testing.T, handler http.HandlerFunc) *netboxdiode
 	})
 	require.NoError(t, err)
 	return client
+}
+
+func TestEncodeDeviceConfigsRequestKeepsHTMLCharacters(t *testing.T) {
+	entity := &diodepb.Entity{Entity: &diodepb.Entity_Device{Device: &diodepb.Device{
+		Name:        new("leaf1"),
+		Description: new("R&D <core>"),
+	}}}
+	entityJSON, err := netboxdiodeplugin.MarshalEntity(entity)
+	require.NoError(t, err)
+
+	body, err := netboxdiodeplugin.EncodeDeviceConfigsRequest(netboxdiodeplugin.DeviceConfigsRequest{
+		Entities: []netboxdiodeplugin.BulkPlanEntity{{ID: "0", ObjectType: "dcim.device", EntityJSON: entityJSON}},
+	})
+	require.NoError(t, err)
+
+	// protojson adds spaces at random and the encoder compacts them, so the
+	// body is never larger than the entity JSON that senders count.
+	var compact bytes.Buffer
+	require.NoError(t, json.Compact(&compact, entityJSON))
+	require.Contains(t, string(body), "R&D <core>")
+	require.Equal(t, `{"entities":[{"id":"0","object_type":"dcim.device","entity":`+compact.String()+`}]}`, string(body))
 }
 
 func TestDeliverDeviceConfigs(t *testing.T) {

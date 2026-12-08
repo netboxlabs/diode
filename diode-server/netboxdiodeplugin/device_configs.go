@@ -61,6 +61,20 @@ func MarshalEntity(entity proto.Message) (json.RawMessage, error) {
 	return protoToJSON(entity)
 }
 
+// EncodeDeviceConfigsRequest returns the request body for payload. It does not
+// escape HTML characters (json.Marshal writes "<" as "\u003c"), so the body is
+// the entities' JSON as MarshalEntity returns it plus the keys around it: the
+// size that senders count against the batch limit.
+func EncodeDeviceConfigsRequest(payload DeviceConfigsRequest) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(payload); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
 // DeliverDeviceConfigs sends device configs to the plugin, which hands them to
 // the config store installed in NetBox. It returns ErrDeviceConfigsNotSupported
 // for a plugin without the endpoint and ErrDeviceConfigsTooLarge when NetBox
@@ -80,7 +94,7 @@ func (c *Client) DeliverDeviceConfigs(ctx context.Context, payload DeviceConfigs
 		}
 	}
 
-	reqBody, err := json.Marshal(payload)
+	reqBody, err := EncodeDeviceConfigsRequest(payload)
 	if err != nil {
 		return nil, err
 	}

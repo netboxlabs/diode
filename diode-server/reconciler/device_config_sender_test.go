@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -23,8 +24,10 @@ import (
 type fakeDeliverer struct {
 	mu       sync.Mutex
 	requests []netboxdiodeplugin.DeviceConfigsRequest
+	refused  int
 	status   string
 	err      error
+	maxBody  int // a larger body is refused as too large; 0 is no limit
 }
 
 func (f *fakeDeliverer) DeliverDeviceConfigs(_ context.Context, req netboxdiodeplugin.DeviceConfigsRequest) (*netboxdiodeplugin.DeviceConfigsResponse, error) {
@@ -33,6 +36,16 @@ func (f *fakeDeliverer) DeliverDeviceConfigs(_ context.Context, req netboxdiodep
 	f.requests = append(f.requests, req)
 	if f.err != nil {
 		return nil, f.err
+	}
+	if f.maxBody > 0 {
+		body, err := netboxdiodeplugin.EncodeDeviceConfigsRequest(req)
+		if err != nil {
+			return nil, err
+		}
+		if len(body) > f.maxBody {
+			f.refused++
+			return nil, netboxdiodeplugin.ErrDeviceConfigsTooLarge
+		}
 	}
 	resp := &netboxdiodeplugin.DeviceConfigsResponse{}
 	for _, e := range req.Entities {
@@ -136,7 +149,7 @@ func TestDeviceConfigSenderDelivers(t *testing.T) {
 func TestDeviceConfigSenderSplitsBatchesByBytes(t *testing.T) {
 	client := &fakeDeliverer{status: netboxdiodeplugin.DeviceConfigStatusStored}
 	opts := defaultSenderOptions()
-	opts.MaxBatchBytes = 3000
+	opts.MaxBatchBytes = 3200
 	s := newTestSender(client, &fakeDeviceConfigMetrics{}, opts)
 
 	for _, name := range []string{"a", "b", "c"} {
@@ -148,13 +161,83 @@ func TestDeviceConfigSenderSplitsBatchesByBytes(t *testing.T) {
 	require.Len(t, client.requests[0].Entities, 2)
 	require.Len(t, client.requests[1].Entities, 1)
 	for _, req := range client.requests {
-		size := 0
-		for _, e := range req.Entities {
-			size += len(e.EntityJSON)
-		}
-		require.LessOrEqual(t, size, opts.MaxBatchBytes)
+		require.LessOrEqual(t, requestBodySize(t, req), opts.MaxBatchBytes)
 	}
 	require.Zero(t, s.queuedBytes.Load())
+}
+
+func TestDeviceConfigSenderFullBatchBodyFitsTheLimit(t *testing.T) {
+	client := &fakeDeliverer{status: netboxdiodeplugin.DeviceConfigStatusStored}
+	opts := defaultSenderOptions()
+	opts.MaxBatchBytes = 5000
+	s := newTestSender(client, &fakeDeviceConfigMetrics{}, opts)
+
+	// Small entities fill a batch to within one entity of the limit, so the
+	// keys around each entity are most of what is not counted.
+	for i := range 90 {
+		s.Enqueue(context.Background(), configEntity(strconv.Itoa(i), 10))
+	}
+	drain(s)
+
+	require.Greater(t, len(client.requests), 1)
+	require.Greater(t, len(client.requests[0].Entities), 10)
+	for _, req := range client.requests {
+		require.LessOrEqual(t, requestBodySize(t, req), opts.MaxBatchBytes)
+	}
+}
+
+func requestBodySize(t *testing.T, req netboxdiodeplugin.DeviceConfigsRequest) int {
+	t.Helper()
+	body, err := netboxdiodeplugin.EncodeDeviceConfigsRequest(req)
+	require.NoError(t, err)
+	return len(body)
+}
+
+func TestDeviceConfigSenderSplitsARefusedBatch(t *testing.T) {
+	// The limit fits one entity, not two: as with a proxy limit below NetBox's.
+	client := &fakeDeliverer{status: netboxdiodeplugin.DeviceConfigStatusStored, maxBody: 2000}
+	metrics := &fakeDeviceConfigMetrics{}
+	s := newTestSender(client, metrics, defaultSenderOptions())
+
+	for _, name := range []string{"a", "b", "c", "d"} {
+		s.Enqueue(context.Background(), configEntity(name, 1000))
+	}
+	drain(s)
+
+	require.Equal(t, int64(4), metrics.get(netboxdiodeplugin.DeviceConfigStatusStored))
+	require.Zero(t, metrics.get(DeviceConfigRequestTooLarge))
+	require.Equal(t, 3, client.refused) // 4 entities, then 2 and 2
+
+	// Later batches use the lowered bound: nothing more is refused.
+	sent := len(client.requests)
+	for _, name := range []string{"e", "f", "g", "h"} {
+		s.Enqueue(context.Background(), configEntity(name, 1000))
+	}
+	drain(s)
+
+	require.Equal(t, int64(8), metrics.get(netboxdiodeplugin.DeviceConfigStatusStored))
+	require.Equal(t, 3, client.refused)
+	require.Len(t, client.requests, sent+4)
+}
+
+func TestDeviceConfigSenderDropsAConfigRefusedAlone(t *testing.T) {
+	client := &fakeDeliverer{status: netboxdiodeplugin.DeviceConfigStatusStored, maxBody: 1000}
+	metrics := &fakeDeviceConfigMetrics{}
+	s := newTestSender(client, metrics, defaultSenderOptions())
+
+	s.Enqueue(context.Background(), configEntity("a", 1000))
+	s.Enqueue(context.Background(), configEntity("b", 1000))
+	drain(s)
+
+	// The pair is refused, then "a" alone; "b" is as large, so it is not sent.
+	require.Len(t, client.requests, 2)
+	require.Equal(t, int64(2), metrics.get(DeviceConfigRequestTooLarge))
+	require.Zero(t, metrics.get(netboxdiodeplugin.DeviceConfigStatusStored))
+
+	// A refusal does not pause delivery: a smaller config is still sent.
+	s.Enqueue(context.Background(), configEntity("c", 10))
+	drain(s)
+	require.Equal(t, int64(1), metrics.get(netboxdiodeplugin.DeviceConfigStatusStored))
 }
 
 func TestDeviceConfigSenderDrops(t *testing.T) {
@@ -229,7 +312,6 @@ func TestDeviceConfigSenderFailuresDoNotPause(t *testing.T) {
 		err        error
 		wantStatus string
 	}{
-		{name: "too large", err: netboxdiodeplugin.ErrDeviceConfigsTooLarge, wantStatus: DeviceConfigRequestTooLarge},
 		{name: "netbox down", err: errors.New("connection refused"), wantStatus: DeviceConfigRequestFailed},
 	}
 	for _, tt := range tests {
@@ -269,6 +351,23 @@ func TestDeviceConfigSenderRunStopsWithContext(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Run did not stop")
 	}
+}
+
+func TestDeviceConfigSenderRunSendsNothingOnAnEndedContext(t *testing.T) {
+	client := &fakeDeliverer{status: netboxdiodeplugin.DeviceConfigStatusStored}
+	opts := defaultSenderOptions()
+	opts.MaxBatchBytes = 2000 // one entity for each batch, so Run always carries one
+	s := newTestSender(client, &fakeDeviceConfigMetrics{}, opts)
+	for _, name := range []string{"a", "b", "c"} {
+		s.Enqueue(context.Background(), configEntity(name, 1000))
+	}
+	require.Len(t, s.queue, 3)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.Run(ctx)
+
+	require.Empty(t, client.requests)
 }
 
 func TestDeviceConfigSenderCompresses(t *testing.T) {

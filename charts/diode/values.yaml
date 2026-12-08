@@ -318,7 +318,7 @@ diodeReconciler:
     deviceConfigDeliveryEnabled: false
     # -- memory bound, in bytes, of device configs waiting to be sent
     deviceConfigDeliveryQueueBytes: 67108864
-    # -- largest device config request, in bytes; keep it under NetBox's DATA_UPLOAD_MAX_MEMORY_SIZE (2.5 MB by default)
+    # -- largest device config request, in bytes; keep it under NetBox's DATA_UPLOAD_MAX_MEMORY_SIZE (2.5 MB by default) and any proxy body limit; a request refused as too large is split and the bound lowered until restart
     deviceConfigDeliveryBatchBytes: 2000000
     # -- how long device config delivery stops when NetBox has no config store or the plugin has no device-configs endpoint
     deviceConfigDeliveryCooldown: 10m
