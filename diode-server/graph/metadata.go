@@ -31,6 +31,27 @@ func (s *Service) extractMetadata(entity *diodepb.Entity) (json.RawMessage, erro
 	return json.Marshal(result)
 }
 
+// extractEntityMetadata extracts only the entity-level metadata of an entity,
+// without the request-level metadata.
+func (s *Service) extractEntityMetadata(entity *diodepb.Entity) (json.RawMessage, error) {
+	if entity == nil || entity.GetEntity() == nil {
+		return json.RawMessage("{}"), nil
+	}
+	entityMetadata := matching.ExtractEntityMetadata(entity)
+	if len(entityMetadata) == 0 {
+		return json.RawMessage("{}"), nil
+	}
+	return json.Marshal(entityMetadata)
+}
+
+// marshalRequestMetadata returns the request-level metadata as JSON.
+func (s *Service) marshalRequestMetadata() (json.RawMessage, error) {
+	if len(s.requestMetadata) == 0 {
+		return json.RawMessage("{}"), nil
+	}
+	return json.Marshal(s.requestMetadata)
+}
+
 // ensureDiodeID sets source_match.diode_id to the externalID.
 // This allows future lookups by diode_id to find the node directly by externalID.
 // Always overwrites any client-provided diode_id to ensure consistency.
