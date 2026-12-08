@@ -40,6 +40,10 @@ data:
   {{- end }}
   AUTO_APPLY_PROCESSOR_CONCURRENCY: {{ $config.autoApplyProcessorConcurrency | default "1" | quote }}
   AUTO_APPLY_PROCESSOR_BATCH_SIZE: {{ $config.autoApplyProcessorBatchSize | default "50" | quote }}
+  DEVICE_CONFIG_DELIVERY_ENABLED: {{ $config.deviceConfigDeliveryEnabled | default false | quote }}
+  DEVICE_CONFIG_DELIVERY_QUEUE_BYTES: {{ $config.deviceConfigDeliveryQueueBytes | default 67108864 | int64 | quote }}
+  DEVICE_CONFIG_DELIVERY_BATCH_BYTES: {{ $config.deviceConfigDeliveryBatchBytes | default 2000000 | int64 | quote }}
+  DEVICE_CONFIG_DELIVERY_COOLDOWN: {{ $config.deviceConfigDeliveryCooldown | default "10m" | quote }}
   NETBOX_DIODE_PLUGIN_API_TIMEOUT_SECONDS: {{ $config.netboxDiodePluginApiTimeoutSeconds | default "5" | quote }}
   POSTGRES_HOST: {{ include "diode.postgresql.hostname" . | quote }}
   POSTGRES_PORT: {{ include "diode.postgresql.port" . | quote }}

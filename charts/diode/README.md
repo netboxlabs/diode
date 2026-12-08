@@ -2,7 +2,7 @@
 
 A Helm chart for Diode
 
-![Version: 1.15.6](https://img.shields.io/badge/Version-1.15.6-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 1.5.0](https://img.shields.io/badge/AppVersion-1.5.0-informational?style=flat-square)
+![Version: 1.16.0](https://img.shields.io/badge/Version-1.16.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 1.5.0](https://img.shields.io/badge/AppVersion-1.5.0-informational?style=flat-square)
 
 ## Prerequisites
 
@@ -320,6 +320,10 @@ helm show values diode/diode
 | diodeReconciler.config.autoApplyChangesets | string | `"true"` | auto apply changesets |
 | diodeReconciler.config.autoApplyProcessorBatchSize | int | `50` | auto apply processor batch size |
 | diodeReconciler.config.autoApplyProcessorConcurrency | int | `1` | auto apply processor concurrency |
+| diodeReconciler.config.deviceConfigDeliveryBatchBytes | int | `2000000` | largest device config request, in bytes; keep it under NetBox's DATA_UPLOAD_MAX_MEMORY_SIZE (2.5 MB by default) |
+| diodeReconciler.config.deviceConfigDeliveryCooldown | string | `"10m"` | how long device config delivery stops when NetBox has no config store or the plugin has no device-configs endpoint |
+| diodeReconciler.config.deviceConfigDeliveryEnabled | bool | `false` | send device configs to the config store installed in NetBox (configs are always removed from entities at intake) |
+| diodeReconciler.config.deviceConfigDeliveryQueueBytes | int | `67108864` | memory bound, in bytes, of device configs waiting to be sent |
 | diodeReconciler.config.diodeToNetBoxClientId | string | `"diode-to-netbox"` | diode to netbox client id |
 | diodeReconciler.config.diodeToNetboxRateLimiterBurst | int | `1` | diode to netbox rate limiter burst |
 | diodeReconciler.config.diodeToNetboxRateLimiterRps | int | `20` | diode to netbox rate limiter rps |

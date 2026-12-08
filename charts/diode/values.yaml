@@ -314,6 +314,14 @@ diodeReconciler:
     autoApplyProcessorConcurrency: 1
     # -- auto apply processor batch size
     autoApplyProcessorBatchSize: 50
+    # -- send device configs to the config store installed in NetBox (configs are always removed from entities at intake)
+    deviceConfigDeliveryEnabled: false
+    # -- memory bound, in bytes, of device configs waiting to be sent
+    deviceConfigDeliveryQueueBytes: 67108864
+    # -- largest device config request, in bytes; keep it under NetBox's DATA_UPLOAD_MAX_MEMORY_SIZE (2.5 MB by default)
+    deviceConfigDeliveryBatchBytes: 2000000
+    # -- how long device config delivery stops when NetBox has no config store or the plugin has no device-configs endpoint
+    deviceConfigDeliveryCooldown: 10m
     # -- NetBox diode plugin HTTP client timeout (seconds)
     netboxDiodePluginApiTimeoutSeconds: 5
     # -- postgres db name
