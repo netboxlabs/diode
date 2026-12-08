@@ -381,6 +381,11 @@ func (p *IngestionProcessor) CreateIngestionLogs(ctx context.Context, ingestReq 
 			errs = append(errs, fmt.Errorf("entity at index %d is nil", i))
 			continue
 		}
+		if v.GetDeviceConfig() != nil {
+			// It names no device, so it can be neither reconciled nor delivered.
+			errs = append(errs, fmt.Errorf("entity at index %d: a device_config entity names no device; send the config in Device.config", i))
+			continue
+		}
 
 		objectType, err := netbox.GetObjectType(v)
 		if err != nil {

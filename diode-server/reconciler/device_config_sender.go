@@ -1,6 +1,8 @@
 package reconciler
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -99,9 +101,16 @@ func NewDeviceConfigSender(logger *slog.Logger, client DeviceConfigDeliverer, me
 }
 
 // Enqueue queues a device entity, config included, to send. It never blocks.
+// The config blobs are gzip-compressed in place: configs compress well, which
+// keeps large ones under NetBox's request body limit and the queue small.
 func (s *DeviceConfigSender) Enqueue(ctx context.Context, entity *diodepb.Entity) {
 	if s.paused() {
 		s.record(ctx, DeviceConfigDroppedPaused, 1)
+		return
+	}
+	if err := gzipDeviceConfig(entity.GetDevice().GetConfig()); err != nil {
+		s.logger.Warn("failed to compress device config", "error", err)
+		s.record(ctx, DeviceConfigRequestFailed, 1)
 		return
 	}
 	data, err := netboxdiodeplugin.MarshalEntity(entity)
@@ -187,7 +196,10 @@ func (s *DeviceConfigSender) send(ctx context.Context, batch []json.RawMessage) 
 
 	reqCtx, cancel := context.WithTimeout(ctx, deviceConfigRequestTimeout)
 	defer cancel()
-	resp, err := s.client.DeliverDeviceConfigs(reqCtx, netboxdiodeplugin.DeviceConfigsRequest{Entities: entities})
+	resp, err := s.client.DeliverDeviceConfigs(reqCtx, netboxdiodeplugin.DeviceConfigsRequest{
+		Entities:       entities,
+		ConfigEncoding: netboxdiodeplugin.DeviceConfigEncodingGzip,
+	})
 	count := int64(len(batch))
 	switch {
 	case errors.Is(err, netboxdiodeplugin.ErrDeviceConfigsNotSupported):
@@ -236,4 +248,29 @@ func (s *DeviceConfigSender) record(ctx context.Context, status string, count in
 	if s.metrics != nil {
 		s.metrics.RecordDeviceConfigDelivery(ctx, status, count)
 	}
+}
+
+// gzipDeviceConfig compresses each config blob in place.
+func gzipDeviceConfig(config *diodepb.DeviceConfig) error {
+	if config == nil {
+		return nil
+	}
+	for _, blob := range []*[]byte{&config.Running, &config.Startup, &config.Candidate} {
+		if len(*blob) == 0 {
+			continue
+		}
+		var buf bytes.Buffer
+		w, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		if err != nil {
+			return err
+		}
+		if _, err := w.Write(*blob); err != nil {
+			return err
+		}
+		if err := w.Close(); err != nil {
+			return err
+		}
+		*blob = buf.Bytes()
+	}
+	return nil
 }

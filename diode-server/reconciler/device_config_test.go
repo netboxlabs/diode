@@ -2,7 +2,6 @@ package reconciler
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"testing"
 
@@ -166,18 +165,27 @@ func TestCreateIngestionLogsTakesDeviceConfig(t *testing.T) {
 				// One request, in arrival order, so the store sees v1 then v2.
 				require.Len(t, client.requests, 1)
 				require.Len(t, client.requests[0].Entities, 2)
-				for i, want := range []string{"djE=", "djI="} { // "v1", "v2"
-					var got struct {
-						Device struct {
-							Config struct {
-								Running string `json:"running"`
-							} `json:"config"`
-						} `json:"device"`
-					}
-					require.NoError(t, json.Unmarshal(client.requests[0].Entities[i].EntityJSON, &got))
-					require.Equal(t, want, got.Device.Config.Running)
+				for i, want := range []string{"v1", "v2"} {
+					require.Equal(t, []byte(want), sentRunning(t, client.requests[0].Entities[i].EntityJSON))
 				}
 			}
 		})
 	}
+}
+
+// A device_config entity names no device, so it is refused, not stored.
+func TestCreateIngestionLogsRefusesDeviceConfigEntity(t *testing.T) {
+	mockNbClient := new(mnp.NetBoxAPI)
+	mockRepository := new(mr.Repository)
+	logger := slog.New(slog.DiscardHandler)
+	p := &IngestionProcessor{logger: logger, ops: NewOps(mockRepository, mockNbClient, logger, nil)}
+	mockNbClient.On("GetDefaultBranch", mock.Anything).Return((*netboxdiodeplugin.Branch)(nil), nil)
+
+	errs := p.CreateIngestionLogs(context.Background(), &diodepb.IngestRequest{
+		Entities: []*diodepb.Entity{{Entity: &diodepb.Entity_DeviceConfig{DeviceConfig: &diodepb.DeviceConfig{Running: []byte("x")}}}},
+	}, 1)
+
+	require.Len(t, errs, 1)
+	require.ErrorContains(t, errs[0], "names no device")
+	mockRepository.AssertNotCalled(t, "BulkCreateIngestionLogs", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }

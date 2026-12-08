@@ -1,11 +1,15 @@
 package reconciler
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -57,8 +61,32 @@ func (m *fakeDeviceConfigMetrics) get(status string) int64 {
 	return m.counts[status]
 }
 
+// configEntity carries a config of random bytes, which gzip cannot shrink, so
+// size tests stay exact.
 func configEntity(name string, size int) *diodepb.Entity {
-	return deviceEntity(name, &diodepb.DeviceConfig{Running: []byte(strings.Repeat("x", size))})
+	running := make([]byte, size)
+	_, _ = rand.Read(running)
+	return deviceEntity(name, &diodepb.DeviceConfig{Running: running})
+}
+
+// sentRunning decodes the running config of a sent entity: base64, then gzip.
+func sentRunning(t *testing.T, entityJSON json.RawMessage) []byte {
+	t.Helper()
+	var got struct {
+		Device struct {
+			Config struct {
+				Running string `json:"running"`
+			} `json:"config"`
+		} `json:"device"`
+	}
+	require.NoError(t, json.Unmarshal(entityJSON, &got))
+	compressed, err := base64.StdEncoding.DecodeString(got.Device.Config.Running)
+	require.NoError(t, err)
+	r, err := gzip.NewReader(bytes.NewReader(compressed))
+	require.NoError(t, err)
+	out, err := io.ReadAll(r)
+	require.NoError(t, err)
+	return out
 }
 
 func newTestSender(client DeviceConfigDeliverer, metrics DeviceConfigMetrics, opts DeviceConfigSenderOptions) *DeviceConfigSender {
@@ -96,6 +124,7 @@ func TestDeviceConfigSenderDelivers(t *testing.T) {
 	drain(s)
 
 	require.Len(t, client.requests, 1, "queued configs go in one request")
+	require.Equal(t, netboxdiodeplugin.DeviceConfigEncodingGzip, client.requests[0].ConfigEncoding)
 	require.Len(t, client.requests[0].Entities, 2)
 	var got map[string]map[string]any
 	require.NoError(t, json.Unmarshal(client.requests[0].Entities[0].EntityJSON, &got))
@@ -111,7 +140,7 @@ func TestDeviceConfigSenderSplitsBatchesByBytes(t *testing.T) {
 	s := newTestSender(client, &fakeDeviceConfigMetrics{}, opts)
 
 	for _, name := range []string{"a", "b", "c"} {
-		s.Enqueue(context.Background(), configEntity(name, 1000)) // ~1.4 KB of JSON each
+		s.Enqueue(context.Background(), configEntity(name, 1000)) // ~1.4 KB of JSON each, random bytes do not compress
 	}
 	drain(s)
 
@@ -240,4 +269,27 @@ func TestDeviceConfigSenderRunStopsWithContext(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Run did not stop")
 	}
+}
+
+func TestDeviceConfigSenderCompresses(t *testing.T) {
+	client := &fakeDeliverer{status: netboxdiodeplugin.DeviceConfigStatusStored}
+	opts := defaultSenderOptions()
+	opts.MaxBatchBytes = 100_000
+	s := newTestSender(client, &fakeDeviceConfigMetrics{}, opts)
+
+	// A 1 MB text config: without compression it would be dropped as too large.
+	running := bytes.Repeat([]byte("interface Ethernet1\n description uplink\n!\n"), 25_000)
+	s.Enqueue(context.Background(), deviceEntity("leaf1", &diodepb.DeviceConfig{Running: running}))
+	drain(s)
+
+	require.Len(t, client.requests, 1)
+	sent := client.requests[0].Entities[0].EntityJSON
+	require.Less(t, len(sent), 100_000)
+	require.Equal(t, running, sentRunning(t, sent))
+}
+
+func TestDeviceConfigSenderEnqueueWithoutConfig(t *testing.T) {
+	client := &fakeDeliverer{status: netboxdiodeplugin.DeviceConfigStatusSkipped}
+	s := newTestSender(client, &fakeDeviceConfigMetrics{}, defaultSenderOptions())
+	require.NotPanics(t, func() { s.Enqueue(context.Background(), deviceEntity("leaf1", nil)) })
 }

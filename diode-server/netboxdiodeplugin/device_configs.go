@@ -30,11 +30,16 @@ const (
 	DeviceConfigStatusError          = "error"
 )
 
+// DeviceConfigEncodingGzip means each config blob is gzip-compressed before
+// its base64 encoding.
+const DeviceConfigEncodingGzip = "gzip"
+
 // DeviceConfigsRequest is the payload for /device-configs/. Each entity is a
 // dcim.device entity that carries its config. Set EntityJSON (see
 // MarshalEntity); the request is not sent on a branch.
 type DeviceConfigsRequest struct {
-	Entities []BulkPlanEntity `json:"entities"`
+	Entities       []BulkPlanEntity `json:"entities"`
+	ConfigEncoding string           `json:"config_encoding,omitempty"`
 }
 
 // DeviceConfigResult is the delivery result for one entity.
