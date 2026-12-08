@@ -1,6 +1,8 @@
 package reconciler
 
 import (
+	"time"
+
 	"github.com/netboxlabs/diode/diode-server/telemetry"
 	"github.com/netboxlabs/diode/diode-server/tls"
 )
@@ -41,6 +43,19 @@ type Config struct {
 
 	AutoApplyProcessorBatchSize   int32 `envconfig:"AUTO_APPLY_PROCESSOR_BATCH_SIZE" default:"100"`
 	AutoApplyProcessorConcurrency int   `envconfig:"AUTO_APPLY_PROCESSOR_CONCURRENCY" default:"1"`
+
+	// Device config delivery: device configs are always removed from entities
+	// at intake. When enabled, they are sent to the NetBox Diode plugin, which
+	// hands them to the config store installed in NetBox.
+	DeviceConfigDeliveryEnabled bool `envconfig:"DEVICE_CONFIG_DELIVERY_ENABLED" default:"false"`
+	// DeviceConfigDeliveryQueueBytes bounds the memory of configs waiting to be sent.
+	DeviceConfigDeliveryQueueBytes int64 `envconfig:"DEVICE_CONFIG_DELIVERY_QUEUE_BYTES" default:"67108864"`
+	// DeviceConfigDeliveryBatchBytes bounds one request; keep it under NetBox's
+	// DATA_UPLOAD_MAX_MEMORY_SIZE (2.5 MB by default). Larger configs are dropped.
+	DeviceConfigDeliveryBatchBytes int `envconfig:"DEVICE_CONFIG_DELIVERY_BATCH_BYTES" default:"2000000"`
+	// DeviceConfigDeliveryCooldown is how long sending stops when NetBox has no
+	// config store or the plugin has no device-configs endpoint.
+	DeviceConfigDeliveryCooldown time.Duration `envconfig:"DEVICE_CONFIG_DELIVERY_COOLDOWN" default:"10m"`
 
 	// Experimental
 	EnableGraphDB bool `envconfig:"ENABLE_GRAPH_DB" default:"false"`

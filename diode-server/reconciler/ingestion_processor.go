@@ -73,8 +73,9 @@ type IngestionProcessor struct {
 	metrics            Metrics
 	cancel             context.CancelFunc
 	mx                 sync.Mutex
-	graphService       *graph.Service // nil when ENABLE_GRAPH_DB is false
-	graphPruneInterval time.Duration  // 0 means graphHistoryPruneInterval
+	graphService       *graph.Service      // nil when ENABLE_GRAPH_DB is false
+	graphPruneInterval time.Duration       // 0 means graphHistoryPruneInterval
+	deviceConfigs      *DeviceConfigSender // nil when device config delivery is off
 }
 
 // IngestionProcessorOps represents the basic operations that the ingestion processor performs
@@ -97,6 +98,14 @@ type ProcessorOption func(*IngestionProcessor)
 func WithGraphService(svc *graph.Service) ProcessorOption {
 	return func(p *IngestionProcessor) {
 		p.graphService = svc
+	}
+}
+
+// WithDeviceConfigSender sends the device configs that entities carry to
+// NetBox. Without it, device configs are removed at intake and dropped.
+func WithDeviceConfigSender(sender *DeviceConfigSender) ProcessorOption {
+	return func(p *IngestionProcessor) {
+		p.deviceConfigs = sender
 	}
 }
 
@@ -139,6 +148,18 @@ func (p *IngestionProcessor) Start(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	p.cancel = cancel
 	p.mx.Unlock()
+	if p.deviceConfigs != nil {
+		sendCtx, stopSend := context.WithCancel(ctx)
+		sendDone := make(chan struct{})
+		go func() {
+			defer close(sendDone)
+			p.deviceConfigs.Run(sendCtx)
+		}()
+		defer func() {
+			stopSend()
+			<-sendDone
+		}()
+	}
 	if p.graphService != nil && p.Config.GraphSnapshotHistoryRetentionDays > 0 {
 		// Stop the pruning before Start returns: callers may release the
 		// database pool as soon as it does.
@@ -365,6 +386,12 @@ func (p *IngestionProcessor) CreateIngestionLogs(ctx context.Context, ingestReq 
 		if err != nil {
 			errs = append(errs, fmt.Errorf("failed to extract object type for index %d: %v", i, err))
 			continue
+		}
+
+		// A device config is not reconciled: it leaves the entity before the
+		// hash, the ingestion log and the graph, and goes to the config store.
+		if delivery := takeDeviceConfig(v); delivery != nil && p.deviceConfigs != nil {
+			p.deviceConfigs.Enqueue(ctx, delivery)
 		}
 
 		hash, err := fingerprinter.GenerateEntityHash(v)

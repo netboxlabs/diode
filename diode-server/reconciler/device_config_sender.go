@@ -1,0 +1,239 @@
+package reconciler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"strconv"
+	"sync/atomic"
+	"time"
+
+	"github.com/netboxlabs/diode/diode-server/gen/diode/v1/diodepb"
+	"github.com/netboxlabs/diode/diode-server/gen/netbox"
+	"github.com/netboxlabs/diode/diode-server/netboxdiodeplugin"
+)
+
+// Device config delivery outcomes recorded besides the plugin's own statuses
+// (netboxdiodeplugin.DeviceConfigStatus*).
+const (
+	DeviceConfigDroppedQueueFull = "dropped_queue_full"
+	DeviceConfigDroppedTooLarge  = "dropped_too_large"
+	DeviceConfigDroppedPaused    = "dropped_paused"
+	DeviceConfigRequestTooLarge  = "request_too_large"
+	DeviceConfigNotSupported     = "not_supported"
+	DeviceConfigRequestFailed    = "request_failed"
+	DeviceConfigNoResult         = "no_result"
+)
+
+const (
+	defaultDeviceConfigQueueBytes = 64 << 20
+	defaultDeviceConfigBatchBytes = 2_000_000
+	defaultDeviceConfigCooldown   = 10 * time.Minute
+
+	deviceConfigQueueLength     = 1024
+	deviceConfigMaxBatchEntries = 100
+	deviceConfigRequestTimeout  = 30 * time.Second
+)
+
+// DeviceConfigDeliverer sends device configs to the NetBox Diode plugin.
+type DeviceConfigDeliverer interface {
+	DeliverDeviceConfigs(ctx context.Context, payload netboxdiodeplugin.DeviceConfigsRequest) (*netboxdiodeplugin.DeviceConfigsResponse, error)
+}
+
+// DeviceConfigMetrics records device config delivery outcomes.
+type DeviceConfigMetrics interface {
+	RecordDeviceConfigDelivery(ctx context.Context, status string, count int64)
+}
+
+// DeviceConfigSenderOptions configures a DeviceConfigSender.
+type DeviceConfigSenderOptions struct {
+	// MaxQueueBytes bounds the memory that configs waiting to be sent use.
+	MaxQueueBytes int64
+	// MaxBatchBytes bounds one request body. Keep it under NetBox's
+	// DATA_UPLOAD_MAX_MEMORY_SIZE (2.5 MB by default). A config larger than
+	// this is never sent.
+	MaxBatchBytes int
+	// Cooldown is how long sending stops after the plugin reports that it has
+	// no config store or no device-configs endpoint.
+	Cooldown time.Duration
+}
+
+// DeviceConfigSender delivers device configs to NetBox, best effort.
+//
+// Enqueue never blocks the ingestion path: a config that does not fit in the
+// queue is dropped and counted. Each discovery run sends the config again, so
+// a dropped config only delays the next revision by one run. Nothing is
+// stored and nothing is retried.
+type DeviceConfigSender struct {
+	logger      *slog.Logger
+	client      DeviceConfigDeliverer
+	metrics     DeviceConfigMetrics
+	opts        DeviceConfigSenderOptions
+	queue       chan json.RawMessage
+	queuedBytes atomic.Int64
+	pausedUntil atomic.Int64 // unix nanoseconds
+	now         func() time.Time
+}
+
+// NewDeviceConfigSender creates a DeviceConfigSender. Call Run to send. Zero
+// options take their defaults: 64 MiB queue, 2 MB batches, 10 minute cool-down.
+func NewDeviceConfigSender(logger *slog.Logger, client DeviceConfigDeliverer, metrics DeviceConfigMetrics, opts DeviceConfigSenderOptions) *DeviceConfigSender {
+	if opts.MaxQueueBytes <= 0 {
+		opts.MaxQueueBytes = defaultDeviceConfigQueueBytes
+	}
+	if opts.MaxBatchBytes <= 0 {
+		opts.MaxBatchBytes = defaultDeviceConfigBatchBytes
+	}
+	if opts.Cooldown <= 0 {
+		opts.Cooldown = defaultDeviceConfigCooldown
+	}
+	return &DeviceConfigSender{
+		logger:  logger,
+		client:  client,
+		metrics: metrics,
+		opts:    opts,
+		queue:   make(chan json.RawMessage, deviceConfigQueueLength),
+		now:     time.Now,
+	}
+}
+
+// Enqueue queues a device entity, config included, to send. It never blocks.
+func (s *DeviceConfigSender) Enqueue(ctx context.Context, entity *diodepb.Entity) {
+	if s.paused() {
+		s.record(ctx, DeviceConfigDroppedPaused, 1)
+		return
+	}
+	data, err := netboxdiodeplugin.MarshalEntity(entity)
+	if err != nil {
+		s.logger.Warn("failed to encode device config", "error", err)
+		s.record(ctx, DeviceConfigRequestFailed, 1)
+		return
+	}
+	size := int64(len(data))
+	if size > int64(s.opts.MaxBatchBytes) {
+		s.record(ctx, DeviceConfigDroppedTooLarge, 1)
+		return
+	}
+	if s.queuedBytes.Add(size) > s.opts.MaxQueueBytes {
+		s.queuedBytes.Add(-size)
+		s.record(ctx, DeviceConfigDroppedQueueFull, 1)
+		return
+	}
+	select {
+	case s.queue <- data:
+	default:
+		s.queuedBytes.Add(-size)
+		s.record(ctx, DeviceConfigDroppedQueueFull, 1)
+	}
+}
+
+// Run sends queued configs in batches until ctx ends.
+func (s *DeviceConfigSender) Run(ctx context.Context) {
+	var next json.RawMessage
+	for {
+		if next == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case item := <-s.queue:
+				s.queuedBytes.Add(-int64(len(item)))
+				next = item
+			}
+		}
+		var batch []json.RawMessage
+		batch, next = s.collect(next)
+		s.send(ctx, batch)
+	}
+}
+
+// collect builds one batch from first, already taken from the queue, and
+// whatever else is queued now. It returns the item that did not fit, if any,
+// for the next batch. An item's bytes leave queuedBytes when it leaves the
+// queue.
+func (s *DeviceConfigSender) collect(first json.RawMessage) (batch []json.RawMessage, carry json.RawMessage) {
+	batch = []json.RawMessage{first}
+	size := len(first)
+	for len(batch) < deviceConfigMaxBatchEntries {
+		select {
+		case item := <-s.queue:
+			s.queuedBytes.Add(-int64(len(item)))
+			if size+len(item) > s.opts.MaxBatchBytes {
+				return batch, item
+			}
+			batch = append(batch, item)
+			size += len(item)
+		default:
+			return batch, nil
+		}
+	}
+	return batch, nil
+}
+
+func (s *DeviceConfigSender) send(ctx context.Context, batch []json.RawMessage) {
+	if s.paused() {
+		s.record(ctx, DeviceConfigDroppedPaused, int64(len(batch)))
+		return
+	}
+
+	entities := make([]netboxdiodeplugin.BulkPlanEntity, len(batch))
+	for i, item := range batch {
+		entities[i] = netboxdiodeplugin.BulkPlanEntity{
+			ID:         strconv.Itoa(i),
+			ObjectType: netbox.DeviceObjectType,
+			EntityJSON: item,
+		}
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, deviceConfigRequestTimeout)
+	defer cancel()
+	resp, err := s.client.DeliverDeviceConfigs(reqCtx, netboxdiodeplugin.DeviceConfigsRequest{Entities: entities})
+	count := int64(len(batch))
+	switch {
+	case errors.Is(err, netboxdiodeplugin.ErrDeviceConfigsNotSupported):
+		s.record(ctx, DeviceConfigNotSupported, count)
+		s.pause("the netbox diode plugin has no device-configs endpoint")
+		return
+	case errors.Is(err, netboxdiodeplugin.ErrDeviceConfigsTooLarge):
+		s.logger.Warn("netbox refused a device config batch as too large; lower the batch size", "entities", count)
+		s.record(ctx, DeviceConfigRequestTooLarge, count)
+		return
+	case err != nil:
+		s.logger.Warn("failed to deliver device configs", "error", err, "entities", count)
+		s.record(ctx, DeviceConfigRequestFailed, count)
+		return
+	}
+
+	byStatus := make(map[string]int64)
+	for _, r := range resp.Results {
+		byStatus[r.Status]++
+		if r.Status == netboxdiodeplugin.DeviceConfigStatusError {
+			s.logger.Warn("netbox failed to store a device config", "device_id", r.DeviceID, "detail", r.Detail)
+		}
+	}
+	if missing := count - int64(len(resp.Results)); missing > 0 {
+		byStatus[DeviceConfigNoResult] += missing
+	}
+	for status, n := range byStatus {
+		s.record(ctx, status, n)
+	}
+	if byStatus[netboxdiodeplugin.DeviceConfigStatusNoHandler] > 0 {
+		s.pause("netbox has no config store installed")
+	}
+}
+
+func (s *DeviceConfigSender) paused() bool {
+	return s.now().UnixNano() < s.pausedUntil.Load()
+}
+
+func (s *DeviceConfigSender) pause(reason string) {
+	until := s.now().Add(s.opts.Cooldown)
+	s.pausedUntil.Store(until.UnixNano())
+	s.logger.Info("device config delivery paused", "reason", reason, "until", until)
+}
+
+func (s *DeviceConfigSender) record(ctx context.Context, status string, count int64) {
+	if s.metrics != nil {
+		s.metrics.RecordDeviceConfigDelivery(ctx, status, count)
+	}
+}

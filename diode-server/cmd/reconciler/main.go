@@ -200,6 +200,14 @@ func main() {
 	if graphServiceOpt != nil {
 		processorOpts = append(processorOpts, graphServiceOpt)
 	}
+	if cfg.DeviceConfigDeliveryEnabled {
+		sender := reconciler.NewDeviceConfigSender(s.Logger(), nbClient, metricRecorder, reconciler.DeviceConfigSenderOptions{
+			MaxQueueBytes: cfg.DeviceConfigDeliveryQueueBytes,
+			MaxBatchBytes: cfg.DeviceConfigDeliveryBatchBytes,
+			Cooldown:      cfg.DeviceConfigDeliveryCooldown,
+		})
+		processorOpts = append(processorOpts, reconciler.WithDeviceConfigSender(sender))
+	}
 
 	ingestionProcessor, err := reconciler.NewIngestionProcessor(ctx, s.Logger(), cfg, redisClient, redisStreamClient, reconciler.DefaultRedisStreamID, reconciler.DefaultRedisConsumerGroup, ops, metricRecorder, processorOpts...)
 	if err != nil {

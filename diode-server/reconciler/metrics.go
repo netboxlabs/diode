@@ -68,6 +68,13 @@ var ReconcilerMetricDefinitions = map[string]otel.MetricDefinition{
 		Description: "0 when the plugin reports the default branch missing or not ready, else 1. Plugins that do not report the status always give 1",
 		Attributes:  []string{},
 	},
+	"deviceconfig.delivery": {
+		Name:        "device_config_delivery_total",
+		Type:        otel.Counter,
+		Unit:        otel.Dimensionless,
+		Description: "Total number of device configs by delivery outcome: the plugin's status, or why the reconciler did not send them",
+		Attributes:  []string{"status"},
+	},
 	"graph.upsert.duration": {
 		Name:        "graph_upsert_duration_seconds",
 		Type:        otel.Histogram,
@@ -191,6 +198,15 @@ func (r *MetricRecorder) SetDefaultBranchReady(ctx context.Context, ready bool) 
 		value = 1
 	}
 	r.mr.SetGauge(ctx, "defaultbranch.ready", value, telemetry.GetAttributesFromContext(ctx, r.contextAttributeKeys...)...)
+}
+
+// RecordDeviceConfigDelivery records device config delivery outcomes
+func (r *MetricRecorder) RecordDeviceConfigDelivery(ctx context.Context, status string, count int64) {
+	attrs := append([]attribute.KeyValue{
+		attribute.String("status", status),
+	}, telemetry.GetAttributesFromContext(ctx, r.contextAttributeKeys...)...)
+
+	r.mr.RecordCounter(ctx, "deviceconfig.delivery", count, attrs...)
 }
 
 // RecordGraphUpsert records the duration of a graph entity upsert
