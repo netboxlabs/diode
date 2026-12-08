@@ -19,6 +19,13 @@ DROP INDEX CONCURRENTLY IF EXISTS idx_change_sets_external_id;
 
 -- +goose Down
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_changes_external_id ON changes (external_id);
+-- An interrupted CREATE INDEX CONCURRENTLY leaves an invalid index under the
+-- name, which IF NOT EXISTS would keep. Drop it first, so a rerun rebuilds it.
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_change_sets_external_id ON change_sets (external_id);
+DROP INDEX CONCURRENTLY IF EXISTS idx_changes_external_id;
+
+CREATE INDEX CONCURRENTLY idx_changes_external_id ON changes (external_id);
+
+DROP INDEX CONCURRENTLY IF EXISTS idx_change_sets_external_id;
+
+CREATE INDEX CONCURRENTLY idx_change_sets_external_id ON change_sets (external_id);
