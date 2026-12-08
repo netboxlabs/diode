@@ -44,6 +44,7 @@ func TestIngestionLogProcessor_StartStop(t *testing.T) {
 	repo := mocks.NewRepository(t)
 	mockOps := mocks.NewIngestionProcessorOps(t)
 	mockOps.On("HasBranchLoaded").Return(true).Maybe()
+	mockOps.On("DefaultBranch", mock.Anything).Return(nil, nil).Maybe()
 	mockMetrics := mocks.NewMetrics(t)
 
 	repo.On("ClaimQueuedIngestionLogs", mock.Anything, mock.Anything).Return([]ops.QueuedIngestionLog{}, nil).Maybe()
@@ -69,6 +70,7 @@ func TestIngestionLogProcessor_StopViaMethod(t *testing.T) {
 	repo := mocks.NewRepository(t)
 	mockOps := mocks.NewIngestionProcessorOps(t)
 	mockOps.On("HasBranchLoaded").Return(true).Maybe()
+	mockOps.On("DefaultBranch", mock.Anything).Return(nil, nil).Maybe()
 	mockMetrics := mocks.NewMetrics(t)
 
 	repo.On("ClaimQueuedIngestionLogs", mock.Anything, mock.Anything).Return([]ops.QueuedIngestionLog{}, nil).Maybe()
@@ -196,6 +198,7 @@ func TestIngestionLogProcessor_BackpressureSkipsProcessing(t *testing.T) {
 	repo := mocks.NewRepository(t)
 	mockOps := mocks.NewIngestionProcessorOps(t)
 	mockOps.On("HasBranchLoaded").Return(true).Maybe()
+	mockOps.On("DefaultBranch", mock.Anything).Return(nil, nil).Maybe()
 	mockMetrics := mocks.NewMetrics(t)
 
 	var backpressureActive atomic.Bool
@@ -275,6 +278,7 @@ func TestIngestionLogProcessor_NilBackpressureIsIgnored(t *testing.T) {
 	repo := mocks.NewRepository(t)
 	mockOps := mocks.NewIngestionProcessorOps(t)
 	mockOps.On("HasBranchLoaded").Return(true).Maybe()
+	mockOps.On("DefaultBranch", mock.Anything).Return(nil, nil).Maybe()
 	mockMetrics := mocks.NewMetrics(t)
 
 	claimed := make(chan struct{}, 1)
@@ -306,6 +310,7 @@ func TestIngestionLogProcessor_ClaimError(t *testing.T) {
 	repo := mocks.NewRepository(t)
 	mockOps := mocks.NewIngestionProcessorOps(t)
 	mockOps.On("HasBranchLoaded").Return(true).Maybe()
+	mockOps.On("DefaultBranch", mock.Anything).Return(nil, nil).Maybe()
 	mockMetrics := mocks.NewMetrics(t)
 
 	errCh := make(chan struct{}, 1)

@@ -69,6 +69,25 @@ type Ops struct {
 	branchLoaded bool          // true once we've recorded ANY result (success, nil, or known-absent)
 	refreshSig   chan struct{} // signal channel for on-demand refresh; buffered=1
 	startOnce    sync.Once     // guards the refresher goroutine
+
+	branchMetrics BranchMetrics // nil records no metric
+}
+
+// BranchMetrics records the state of the default branch.
+type BranchMetrics interface {
+	// SetDefaultBranchReady records whether plans can run on the default
+	// branch. It is true when the plugin does not report the branch status.
+	SetDefaultBranchReady(ctx context.Context, ready bool)
+}
+
+// OpsOption configures an Ops.
+type OpsOption func(*Ops)
+
+// WithBranchMetrics records the default branch state on each refresh.
+func WithBranchMetrics(m BranchMetrics) OpsOption {
+	return func(o *Ops) {
+		o.branchMetrics = m
+	}
 }
 
 // NewOps creates a new Ops. The background DefaultBranch refresher is NOT
@@ -76,18 +95,22 @@ type Ops struct {
 // HasBranchLoaded() reports false and both processors hold off claiming work
 // rather than plan against an unknown branch. A caller that never calls Start
 // therefore stalls reconciliation indefinitely.
-func NewOps(repository Repository, nbClient netboxdiodeplugin.NetBoxAPI, logger *slog.Logger, limits Limits) *Ops {
+func NewOps(repository Repository, nbClient netboxdiodeplugin.NetBoxAPI, logger *slog.Logger, limits Limits, opts ...OpsOption) *Ops {
 	if limits == nil {
 		limits = &DefaultLimits{}
 	}
 
-	return &Ops{
+	o := &Ops{
 		repository: repository,
 		nbClient:   nbClient,
 		logger:     logger,
 		limits:     limits,
 		refreshSig: make(chan struct{}, 1),
 	}
+	for _, opt := range opts {
+		opt(o)
+	}
+	return o
 }
 
 // Start launches the background default-branch refresher. It fetches once
@@ -148,7 +171,7 @@ func (o *Ops) fetchAndStoreBranch(ctx context.Context) bool {
 		if errors.Is(err, netboxdiodeplugin.ErrDefaultBranchNotFound) {
 			// Older plugin version — there is no default-branch endpoint.
 			// Remember nil so we don't keep retrying frivolously.
-			o.setBranch(nil)
+			o.setBranch(ctx, nil)
 			return true
 		}
 		// Transient failure (auth, network, NetBox down). Leave the
@@ -160,15 +183,27 @@ func (o *Ops) fetchAndStoreBranch(ctx context.Context) bool {
 		)
 		return false
 	}
-	o.setBranch(branch)
+	o.setBranch(ctx, branch)
 	return true
 }
 
-func (o *Ops) setBranch(b *netboxdiodeplugin.Branch) {
+func (o *Ops) setBranch(ctx context.Context, b *netboxdiodeplugin.Branch) {
 	o.branchMu.Lock()
-	defer o.branchMu.Unlock()
 	o.branch = b
 	o.branchLoaded = true
+	o.branchMu.Unlock()
+
+	ready := b == nil || b.Usable()
+	if !ready {
+		o.logger.Warn("default branch is not usable; processors hold off until it is ready or the default branch changes",
+			"branch_id", b.ID,
+			"branch_name", b.Name,
+			"status", b.Status,
+		)
+	}
+	if o.branchMetrics != nil {
+		o.branchMetrics.SetDefaultBranchReady(ctx, ready)
+	}
 }
 
 // HasBranchLoaded reports whether the refresher has successfully recorded
@@ -204,6 +239,20 @@ func (o *Ops) RefreshDefaultBranch(ctx context.Context) (*netboxdiodeplugin.Bran
 	return o.DefaultBranch(ctx)
 }
 
+// defaultBranchID returns the cached default branch schema id, or "" for main
+// (also when the lookup fails).
+func (o *Ops) defaultBranchID(ctx context.Context) string {
+	branch, err := o.DefaultBranch(ctx)
+	if err != nil {
+		o.logger.Warn("failed to fetch default branch from NetBox plugin", "error", err)
+		return ""
+	}
+	if branch == nil {
+		return ""
+	}
+	return branch.ID
+}
+
 // CreateIngestionLog creates a record for a newly received ingestion log
 func (o *Ops) CreateIngestionLog(ctx context.Context, ingestionLog *reconcilerpb.IngestionLog, sourceMetadata []byte) (*ops.CreateIngestionLogResult, error) {
 	fingerprinter := entityhash.NewEntityFingerprinter()
@@ -212,22 +261,13 @@ func (o *Ops) CreateIngestionLog(ctx context.Context, ingestionLog *reconcilerpb
 		return nil, fmt.Errorf("failed to generate entity hash: %w", err)
 	}
 
-	// Fetch default branch from NetBox plugin (cached for 5 minutes) to ensure we search for prior ingestion logs in the correct branch context
-	var defaultBranchID *string
-	var branchIDForResult string
-	if branch, err := o.DefaultBranch(ctx); err != nil {
-		o.logger.Warn("failed to fetch default branch from NetBox plugin", "error", err)
-		// Continue with nil branch (main branch) if we can't fetch default branch
-	} else if branch != nil {
-		branchID := fmt.Sprintf("%s (%s)", branch.Name, branch.ID)
-		defaultBranchID = &branchID
-		branchIDForResult = branch.ID // Store the schema_id for GenerateChangeSet
-		o.logger.Debug("using default branch for ingestion log deduplication", "branch", branch.Name, "branchID", branch.ID)
-	}
+	// Dedup is by entity hash only; the default branch (cached by the
+	// background refresher) is only reported on the result.
+	branchIDForResult := o.defaultBranchID(ctx)
 
 	var result *ops.CreateIngestionLogResult
 	err = o.repository.WithDedupLocks(ctx, []string{entityHash}, func(repo ops.DedupRepository) error {
-		existingID, existingLog, err := repo.FindPriorIngestionLogByEntityHash(ctx, entityHash, defaultBranchID)
+		existingID, existingLog, err := repo.FindPriorIngestionLogByEntityHash(ctx, entityHash)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("failed to search for prior deviation: %w", err)
 		}
@@ -274,17 +314,7 @@ func (o *Ops) CreateIngestionLog(ctx context.Context, ingestionLog *reconcilerpb
 
 // BulkCreateIngestionLogs creates multiple ingestion logs in bulk, deduplicating against existing records.
 func (o *Ops) BulkCreateIngestionLogs(ctx context.Context, ingestionLogs []*reconcilerpb.IngestionLog, sourceMetadata [][]byte, entityHashes []string) ([]*ops.CreateIngestionLogResult, error) {
-	// Fetch default branch (cached)
-	var defaultBranchID *string
-	var branchIDForResult string
-	if branch, err := o.DefaultBranch(ctx); err != nil {
-		o.logger.Warn("failed to fetch default branch from NetBox plugin", "error", err)
-	} else if branch != nil {
-		branchID := fmt.Sprintf("%s (%s)", branch.Name, branch.ID)
-		defaultBranchID = &branchID
-		branchIDForResult = branch.ID
-		o.logger.Debug("using default branch for bulk ingestion log deduplication", "branch", branch.Name, "branchID", branch.ID)
-	}
+	branchIDForResult := o.defaultBranchID(ctx)
 
 	// Collect unique hashes for the batch find
 	uniqueHashes := make(map[string]struct{}, len(entityHashes))
@@ -304,7 +334,7 @@ func (o *Ops) BulkCreateIngestionLogs(ctx context.Context, ingestionLogs []*reco
 	// inserting its own.
 	err := o.repository.WithDedupLocks(ctx, hashSlice, func(repo ops.DedupRepository) error {
 		// Batch find priors
-		priors, err := repo.FindPriorIngestionLogsByEntityHashes(ctx, hashSlice, defaultBranchID)
+		priors, err := repo.FindPriorIngestionLogsByEntityHashes(ctx, hashSlice)
 		if err != nil {
 			return fmt.Errorf("failed to batch find prior ingestion logs: %w", err)
 		}
@@ -586,11 +616,14 @@ func (o *Ops) handleGenerateChangeSetFailure(ctx context.Context, item ops.Queue
 		return ops.BulkGenerateChangeSetResult{IngestionLogID: item.ID, Err: err}
 	}
 
-	item.IngestionLog.State = reconcilerpb.State_FAILED
 	changeSetErr := handleChangeSetError(err)
 	if err2 := o.repository.UpdateIngestionLogStateWithError(ctx, item.ID, reconcilerpb.State_FAILED, changeSetErr); err2 != nil {
-		err = errors.Join(err, err2)
+		// Without the FAILED state, a placeholder would become the latest
+		// change set of a log that still looks open: no changes, no error.
+		o.logger.Error("failed to record plan failure", "ingestionLogID", item.ID, "error", err2)
+		return ops.BulkGenerateChangeSetResult{IngestionLogID: item.ID, Err: errors.Join(err, err2)}
 	}
+	item.IngestionLog.State = reconcilerpb.State_FAILED
 
 	cs := differ.FailedDiffChangeSet(ingestEntity, branchID)
 	id, err1 := o.repository.CreateChangeSet(ctx, *cs, item.ID)
@@ -830,7 +863,9 @@ func (o *Ops) persistPlanApplyFailurePlaceholder(ctx context.Context, item ops.Q
 
 	changeSetErr := handleChangeSetError(planErr)
 	if err2 := o.repository.UpdateIngestionLogStateWithError(ctx, item.ID, reconcilerpb.State_FAILED, changeSetErr); err2 != nil {
-		planErr = errors.Join(planErr, err2)
+		// See handleGenerateChangeSetFailure: no placeholder without FAILED.
+		o.logger.Error("failed to record plan failure", "ingestionLogID", item.ID, "error", err2)
+		return ops.BulkPlanApplyResult{IngestionLogID: item.ID, PlanErr: errors.Join(planErr, err2)}
 	}
 
 	cs := differ.FailedDiffChangeSet(ingestEntity, branchID)
@@ -841,6 +876,13 @@ func (o *Ops) persistPlanApplyFailurePlaceholder(ctx context.Context, item ops.Q
 	}
 
 	return ops.BulkPlanApplyResult{IngestionLogID: item.ID, ChangeSetID: id, ChangeSet: cs, PlanErr: planErr}
+}
+
+// isBranchUnavailable reports whether err is NetBox rejecting the branch a
+// plan ran on.
+func isBranchUnavailable(err error) bool {
+	var changeSetErr *changeset.Error
+	return errors.As(err, &changeSetErr) && changeSetErr.Code == diodeErrors.ErrCodeBranchUnavailable
 }
 
 func handleChangeSetError(err error) error {

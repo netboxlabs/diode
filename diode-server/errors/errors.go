@@ -12,6 +12,10 @@ const (
 
 	// ErrCodeOpsApplyChangeSet is the error code for errors applying a change set
 	ErrCodeOpsApplyChangeSet ErrorCode = "ERR_OPS_APPLY_CHANGE_SET"
+
+	// ErrCodeBranchUnavailable is the error code for a plan or apply on a
+	// NetBox branch that does not exist or is not ready
+	ErrCodeBranchUnavailable ErrorCode = "ERR_BRANCH_UNAVAILABLE"
 )
 
 // String returns the string representation of the error code
