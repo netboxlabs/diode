@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const dropUnusedExternalIDIndexesVersion = 20261208000001
+const dropUnusedExternalIDIndexesVersion = 20261208000002
 
 // The migration drops the external_id indexes on changes and change_sets,
 // which no query filters on, and keeps the one on ingestion_logs, which the
