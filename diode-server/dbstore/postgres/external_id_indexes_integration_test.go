@@ -60,11 +60,13 @@ func TestDropUnusedExternalIDIndexesMigration(t *testing.T) {
 	// under the name, as an interrupted CREATE INDEX CONCURRENTLY does.
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO ingestion_logs (id, external_id) OVERRIDING SYSTEM VALUE VALUES (1, 'il');
-		INSERT INTO change_sets (id, external_id, ingestion_log_id) OVERRIDING SYSTEM VALUE VALUES (1, 'cs', 1);
+		INSERT INTO change_sets (id, external_id, ingestion_log_id) OVERRIDING SYSTEM VALUE VALUES (1, 'dup', 1), (2, 'dup', 1);
 		INSERT INTO changes (external_id, change_set_id, change_type, object_type, object_primary_value)
 		VALUES ('dup', 1, 'create', 'dcim.site', 'a'), ('dup', 1, 'create', 'dcim.site', 'b')`)
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `CREATE UNIQUE INDEX CONCURRENTLY idx_changes_external_id ON changes (external_id)`)
+	require.Error(t, err)
+	_, err = db.ExecContext(ctx, `CREATE UNIQUE INDEX CONCURRENTLY idx_change_sets_external_id ON change_sets (external_id)`)
 	require.Error(t, err)
 
 	_, err = provider.DownTo(ctx, dropUnusedExternalIDIndexesVersion-1)
