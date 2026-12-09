@@ -425,11 +425,10 @@ type CreateIngestionLogParams struct {
 	State              pgtype.Int4 `json:"state"`
 }
 
-// Inserts the log and its stats row in one statement. ingestion_logs is
-// insert-only: the columns that change after insert live in
-// ingestion_logs_stats. Readers use v_ingestion_logs, which joins the two
-// into the pre-split row shape; state and bookkeeping writes touch only
-// ingestion_logs_stats.
+// Inserts the log and its stats row in one statement. The columns that
+// change after insert live in ingestion_logs_stats: these queries never write
+// them on ingestion_logs, and read them through v_ingestion_logs, which joins
+// the two tables into the old row shape.
 func (q *Queries) CreateIngestionLog(ctx context.Context, arg CreateIngestionLogParams) (int32, error) {
 	row := q.db.QueryRow(ctx, createIngestionLog,
 		arg.ExternalID,

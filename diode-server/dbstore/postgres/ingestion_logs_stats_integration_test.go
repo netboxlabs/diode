@@ -103,6 +103,23 @@ func assertCountsMatchExact(t *testing.T, pool *pgxpool.Pool) {
 	assert.Zero(t, mismatches, "counter table disagrees with the stats rows")
 }
 
+// assertColumnsInStep checks that every ingestion log has a stats row and
+// that the columns pods of the previous release read on ingestion_logs equal
+// the ones in ingestion_logs_stats.
+func assertColumnsInStep(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	var n int
+	require.NoError(t, pool.QueryRow(context.Background(), `
+		SELECT count(*)
+		FROM ingestion_logs il
+		FULL JOIN ingestion_logs_stats s ON s.ingestion_log_id = il.id
+		WHERE il.id IS NULL OR s.ingestion_log_id IS NULL
+		   OR row(il.state, il.error::text, il.requeued_from_state, il.duplicate_count, il.last_seen, il.updated_at, il.object_type, il.ingestion_ts)
+		      IS DISTINCT FROM
+		      row(s.state, s.error::text, s.requeued_from_state, s.duplicate_count, s.last_seen, s.updated_at, s.object_type, s.ingestion_ts)`).Scan(&n))
+	assert.Zero(t, n, "ingestion logs whose stats row differs from them, or that have none")
+}
+
 func TestIngestionLogsStatsSplit(t *testing.T) {
 	ctx := context.Background()
 	pool := startMigratedPostgres(t)
@@ -260,19 +277,13 @@ func TestIngestionLogsStatsSplit(t *testing.T) {
 		assert.Zero(t, stats)
 	})
 
-	t.Run("a full lifecycle never updates an ingestion_logs row", func(t *testing.T) {
+	t.Run("a full lifecycle keeps the ingestion_logs columns in step", func(t *testing.T) {
 		reset(t)
-		ctidOf := func(id int32) string {
-			var ctid string
-			require.NoError(t, pool.QueryRow(ctx, "SELECT ctid::text FROM ingestion_logs WHERE id = $1", id).Scan(&ctid))
-			return ctid
-		}
 
 		log := statsTestLog("site-cycle", "dcim.site", 2001)
 		ids, err := repo.BulkCreateIngestionLogs(ctx, []*reconcilerpb.IngestionLog{log}, [][]byte{[]byte(`{"k": "v"}`)}, []string{"hash-cycle"})
 		require.NoError(t, err)
 		id := ids[log.Id]
-		ctid := ctidOf(id)
 
 		claimed, err := repo.ClaimQueuedIngestionLogs(ctx, 10)
 		require.NoError(t, err)
@@ -341,7 +352,7 @@ func TestIngestionLogsStatsSplit(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, map[reconcilerpb.State]int32{reconcilerpb.State_FAILED: 1}, counts)
 
-		assert.Equal(t, ctid, ctidOf(id), "ingestion_logs row must be insert-only")
+		assertColumnsInStep(t, pool)
 		assertCountsMatchExact(t, pool)
 	})
 
@@ -421,6 +432,167 @@ func TestIngestionLogsStatsSplit(t *testing.T) {
 	})
 }
 
+// Statements of the previous release, as its queries have them. Its pods run
+// them against the split schema until the rollout replaces them.
+const (
+	prevCreateIngestionLog = `INSERT INTO ingestion_logs (external_id, object_type, state, request_id, ingestion_ts, source_ts, producer_app_name,
+                            producer_app_version, sdk_name, sdk_version, entity, source_metadata, entity_hash)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+RETURNING id`
+	prevUpdateIngestionLogStateWithError = `UPDATE ingestion_logs
+SET state = $2,
+    error = $3,
+    requeued_from_state = NULL
+WHERE id = $1`
+	prevClaimQueuedIngestionLogs = `UPDATE ingestion_logs
+SET state = 2
+WHERE id IN (
+    SELECT id FROM ingestion_logs
+    WHERE state = 1
+    ORDER BY id
+    LIMIT $1
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING id`
+	prevBulkMarkDuplicates = `UPDATE ingestion_logs il
+SET duplicate_count = il.duplicate_count + bulk.increment,
+    last_seen = CURRENT_TIMESTAMP,
+    state = CASE WHEN locked.prev_state IN (3, 4, 5) THEN 1 ELSE il.state END,
+    error = CASE WHEN locked.prev_state IN (3, 4, 5) THEN NULL ELSE il.error END,
+    requeued_from_state = CASE WHEN locked.prev_state IN (3, 4, 5) THEN locked.prev_state ELSE il.requeued_from_state END
+FROM (
+    SELECT id, state AS prev_state
+    FROM ingestion_logs
+    WHERE id = ANY($1::int4[])
+    ORDER BY id
+    FOR UPDATE
+) locked
+JOIN (
+    SELECT unnest($1::int4[]) AS id,
+           unnest($2::int4[]) AS increment
+) bulk ON bulk.id = locked.id
+WHERE il.id = locked.id
+RETURNING il.id, (locked.prev_state IN (3, 4, 5))::bool AS requeued`
+)
+
+func TestIngestionLogsStatsPreviousReleaseKeepsWorking(t *testing.T) {
+	ctx := context.Background()
+	pool := startMigratedPostgres(t)
+	repo := postgres.NewRepository(pool)
+	reset := func(t *testing.T) {
+		t.Helper()
+		_, err := pool.Exec(ctx, `TRUNCATE ingestion_logs, ingestion_log_state_object_type_counts RESTART IDENTITY CASCADE`)
+		require.NoError(t, err)
+	}
+	prevCreate := func(t *testing.T, name string, state int32) int32 {
+		t.Helper()
+		var id int32
+		require.NoError(t, pool.QueryRow(ctx, prevCreateIngestionLog,
+			"ext-"+name, "dcim.site", state, "req-"+name, int64(5000), int64(4999), "prev", "1.0", "sdk", "0.1",
+			[]byte(`{"site": {"name": "`+name+`"}}`), []byte(`{}`), "hash-"+name).Scan(&id))
+		return id
+	}
+
+	t.Run("a log the previous release creates reads back and is claimed through the split", func(t *testing.T) {
+		reset(t)
+		id := prevCreate(t, "prev-create", 1)
+
+		_, got, err := repo.RetrieveIngestionLogByExternalID(ctx, "ext-prev-create")
+		require.NoError(t, err)
+		assert.Equal(t, reconcilerpb.State_QUEUED, got.GetState())
+		assert.Equal(t, "prev-create", got.GetEntity().GetSite().GetName())
+
+		claimed, err := repo.ClaimQueuedIngestionLogs(ctx, 10)
+		require.NoError(t, err)
+		require.Len(t, claimed, 1)
+		assert.Equal(t, id, claimed[0].ID)
+		var prevState int32
+		require.NoError(t, pool.QueryRow(ctx, `SELECT state FROM ingestion_logs WHERE id = $1`, id).Scan(&prevState))
+		assert.Equal(t, int32(2), prevState, "the previous release reads the claim on ingestion_logs")
+		assertColumnsInStep(t, pool)
+		assertCountsMatchExact(t, pool)
+	})
+
+	t.Run("a log the new release creates is claimed and failed by the previous release", func(t *testing.T) {
+		reset(t)
+		log := statsTestLog("new-create", "dcim.site", 6001)
+		ids, err := repo.BulkCreateIngestionLogs(ctx, []*reconcilerpb.IngestionLog{log}, nil, []string{"hash-new-create"})
+		require.NoError(t, err)
+		id := ids[log.Id]
+		single, err := repo.CreateIngestionLog(ctx, statsTestLog("new-single", "dcim.device", 6002), nil, "hash-new-single")
+		require.NoError(t, err)
+
+		rows, err := pool.Query(ctx, prevClaimQueuedIngestionLogs, 10)
+		require.NoError(t, err)
+		claimedIDs, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []int32{id, *single}, claimedIDs)
+		assert.Equal(t, int32(2), readStatsRow(t, pool, id).State)
+
+		_, err = pool.Exec(ctx, prevUpdateIngestionLogStateWithError, id, 4, []byte(`{"message": "boom"}`))
+		require.NoError(t, err)
+		_, got, err := repo.RetrieveIngestionLogByExternalID(ctx, log.Id)
+		require.NoError(t, err)
+		assert.Equal(t, reconcilerpb.State_FAILED, got.GetState())
+
+		var requeued bool
+		require.NoError(t, pool.QueryRow(ctx, prevBulkMarkDuplicates, []int32{id}, []int32{3}).Scan(&id, &requeued))
+		assert.True(t, requeued)
+		four := int32(4)
+		assert.Equal(t, statsRow{State: 1, ObjectType: "dcim.site", IngestionTs: 6001, DuplicateCount: 3, RequeuedFromState: &four}, readStatsRow(t, pool, id))
+		assertColumnsInStep(t, pool)
+		assertCountsMatchExact(t, pool)
+	})
+
+	t.Run("the previous release reads what the new release writes", func(t *testing.T) {
+		reset(t)
+		id := prevCreate(t, "prev-read", 3)
+
+		requeued, err := repo.BulkMarkDuplicates(ctx, map[int32]int32{id: 2})
+		require.NoError(t, err)
+		assert.True(t, requeued[id])
+		var state, duplicates int32
+		var from *int32
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT state, duplicate_count, requeued_from_state FROM ingestion_logs WHERE id = $1`, id).Scan(&state, &duplicates, &from))
+		assert.Equal(t, int32(1), state)
+		assert.Equal(t, int32(2), duplicates)
+		require.NotNil(t, from)
+		assert.Equal(t, int32(3), *from)
+
+		require.NoError(t, repo.UpdateIngestionLogStateWithError(ctx, id, reconcilerpb.State_FAILED, errors.New("boom")))
+		var hasError bool
+		require.NoError(t, pool.QueryRow(ctx, `SELECT state, error IS NOT NULL FROM ingestion_logs WHERE id = $1`, id).Scan(&state, &hasError))
+		assert.Equal(t, int32(4), state)
+		assert.True(t, hasError)
+		assertColumnsInStep(t, pool)
+		assertCountsMatchExact(t, pool)
+	})
+
+	t.Run("a bulk copy and a delete by the previous release reach the stats rows", func(t *testing.T) {
+		reset(t)
+		copied, err := pool.CopyFrom(ctx, pgx.Identifier{"ingestion_logs"},
+			[]string{"id", "external_id", "object_type", "state", "request_id", "ingestion_ts", "entity", "entity_hash"},
+			pgx.CopyFromRows([][]any{
+				{int32(901), "ext-copy-1", "dcim.site", int32(1), "req-copy", int64(7001), []byte(`{}`), "hash-copy-1"},
+				{int32(902), "ext-copy-2", "dcim.device", int32(5), "req-copy", int64(7002), []byte(`{}`), "hash-copy-2"},
+			}))
+		require.NoError(t, err)
+		require.Equal(t, int64(2), copied)
+		assert.Equal(t, statsRow{State: 5, ObjectType: "dcim.device", IngestionTs: 7002}, readStatsRow(t, pool, 902))
+		assertColumnsInStep(t, pool)
+		assertCountsMatchExact(t, pool)
+
+		_, err = pool.Exec(ctx, `DELETE FROM ingestion_logs WHERE id = $1`, 902)
+		require.NoError(t, err)
+		logs, stats := tableCounts(t, pool)
+		assert.Equal(t, 1, logs)
+		assert.Equal(t, 1, stats)
+		assertColumnsInStep(t, pool)
+		assertCountsMatchExact(t, pool)
+	})
+}
+
 // The upgrade test builds the old schema up to the last migration before the
 // split, loads rows in the old shape, then applies the split in two steps.
 const (
@@ -489,19 +661,18 @@ func TestIngestionLogsStatsUpgradeKeepsData(t *testing.T) {
 		SELECT 'c-' || id, id, 'create', 'dcim.site', 'site', 1 FROM cs`)
 	require.NoError(t, err)
 
-	// The backfill alone, then writes in the old shape that land before the
-	// cutover: a new row, an update of a copied row and a delete of a copied
-	// row. The backfill's trigger records them.
+	// The backfill alone, then writes in the old shape, as pods of the
+	// previous release make them: a new row, two updates of a copied row and a
+	// delete of a copied row.
 	_, err = provider.UpTo(ctx, backfillVersion)
 	require.NoError(t, err)
 	var backfilled int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM ingestion_logs_stats`).Scan(&backfilled))
-	require.Equal(t, 20000, backfilled, "the backfill copies every row before the cutover takes its lock")
+	require.Equal(t, 20000, backfilled, "the backfill copies every row")
 	lateWrites := func(suffix string, updateID, deleteID int) {
 		t.Helper()
 		_, err := pool.Exec(ctx, `INSERT INTO ingestion_logs (external_id, object_type, state, entity) VALUES ('ext-late-' || $1, 'dcim.site', 1, '{}')`, suffix)
 		require.NoError(t, err)
-		// Two updates of one row record its id twice.
 		_, err = pool.Exec(ctx, `UPDATE ingestion_logs SET state = 6 WHERE id = $1`, updateID)
 		require.NoError(t, err)
 		_, err = pool.Exec(ctx, `UPDATE ingestion_logs SET duplicate_count = 99, error = '{"message": "late"}' WHERE id = $1`, updateID)
@@ -510,48 +681,21 @@ func TestIngestionLogsStatsUpgradeKeepsData(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// Stats rows that differ from their ingestion log, or have none, or are
-	// missing.
-	mismatches := func() int {
-		t.Helper()
-		var n int
-		require.NoError(t, pool.QueryRow(ctx, `
-			SELECT count(*)
-			FROM ingestion_logs il
-			FULL JOIN ingestion_logs_stats s ON s.ingestion_log_id = il.id
-			WHERE il.id IS NULL OR s.ingestion_log_id IS NULL
-			   OR row(il.state, il.error::text, il.requeued_from_state, il.duplicate_count, il.last_seen, il.updated_at, il.object_type, il.ingestion_ts)
-			      IS DISTINCT FROM
-			      row(s.state, s.error::text, s.requeued_from_state, s.duplicate_count, s.last_seen, s.updated_at, s.object_type, s.ingestion_ts)`).Scan(&n))
-		return n
-	}
+	// The trigger copies each write as it happens.
+	lateWrites("online", 42, 43)
+	assertColumnsInStep(t, pool)
 
-	// A backfill that stopped part-way has no goose record and runs again.
-	// It copies the rows the first run did not reach and the writes made in
-	// between, which the trigger of the first run recorded.
+	// A backfill that stopped part-way has no goose record and runs again. It
+	// copies the rows the first run did not reach.
 	_, err = pool.Exec(ctx, `DELETE FROM ingestion_logs_stats WHERE ingestion_log_id > 25000`)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `DELETE FROM goose_db_version WHERE version_id = $1`, backfillVersion)
 	require.NoError(t, err)
 	lateWrites("rerun", 40, 41)
-	require.NotZero(t, mismatches())
 	_, err = provider.UpTo(ctx, backfillVersion)
 	require.NoError(t, err)
-	require.Zero(t, mismatches(), "a second backfill run must finish the copy")
+	assertColumnsInStep(t, pool)
 
-	// A catch-up before the cutover, as the backfill migration ends with,
-	// leaves every stats row equal to its ingestion log and no stats row
-	// without one.
-	lateWrites("online", 42, 43)
-	_, err = pool.Exec(ctx, `SELECT ingestion_logs_stats_catch_up()`)
-	require.NoError(t, err)
-	require.Zero(t, mismatches(), "catch-up must bring the stats rows in line with ingestion_logs")
-	var recorded int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM ingestion_logs_stats_dirty`).Scan(&recorded))
-	require.Zero(t, recorded, "catch-up takes the ids it copied")
-
-	// More writes: these are left for the cutover to copy under its lock.
-	lateWrites("locked", 44, 45)
 	before := snapshotIngestionLogs(t, pool, "ingestion_logs")
 	require.Len(t, before, 20000)
 	deviationsBefore := snapshotDeviations(t, pool)
@@ -561,27 +705,14 @@ func TestIngestionLogsStatsUpgradeKeepsData(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, before, snapshotIngestionLogs(t, pool, "v_ingestion_logs"), "the split must keep every value")
+	assert.Equal(t, before, snapshotIngestionLogs(t, pool, "ingestion_logs"), "the previous release still reads every value")
 	assert.Equal(t, deviationsBefore, snapshotDeviations(t, pool), "v_deviations must read the same after the split")
+	assertColumnsInStep(t, pool)
 	assertCountsMatchExact(t, pool)
-	var oldColumns int
-	require.NoError(t, pool.QueryRow(ctx, `
-		SELECT count(*) FROM information_schema.columns
-		WHERE table_name = 'ingestion_logs'
-		  AND column_name IN ('state', 'error', 'updated_at', 'last_seen', 'duplicate_count', 'requeued_from_state')`).Scan(&oldColumns))
-	assert.Zero(t, oldColumns, "the moved columns leave ingestion_logs")
-	logs, stats := tableCounts(t, pool)
-	assert.Equal(t, 20000, logs)
-	assert.Equal(t, logs, stats, "no stats row outlives its ingestion log")
 	var validated bool
 	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT convalidated FROM pg_constraint WHERE conname = 'ingestion_logs_stats_ingestion_log_id_fkey'`).Scan(&validated))
-	assert.True(t, validated, "the foreign key is validated after the cutover")
-	var leftovers int
-	require.NoError(t, pool.QueryRow(ctx, `
-		SELECT (SELECT count(*) FROM pg_class WHERE relname = 'ingestion_logs_stats_dirty')
-		     + (SELECT count(*) FROM pg_proc WHERE proname IN ('ingestion_logs_stats_mark_dirty', 'ingestion_logs_stats_catch_up'))
-		     + (SELECT count(*) FROM pg_trigger WHERE tgname = 'ingestion_logs_stats_mark_dirty')`).Scan(&leftovers))
-	assert.Zero(t, leftovers, "the cutover removes what the backfill used to record writes")
+	assert.True(t, validated, "the foreign key is validated")
 
 	// Down restores the old shape with the same values.
 	_, err = provider.DownTo(ctx, lastVersionBeforeSplit)

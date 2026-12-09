@@ -1,9 +1,8 @@
 -- name: CreateIngestionLog :one
--- Inserts the log and its stats row in one statement. ingestion_logs is
--- insert-only: the columns that change after insert live in
--- ingestion_logs_stats. Readers use v_ingestion_logs, which joins the two
--- into the pre-split row shape; state and bookkeeping writes touch only
--- ingestion_logs_stats.
+-- Inserts the log and its stats row in one statement. The columns that
+-- change after insert live in ingestion_logs_stats: these queries never write
+-- them on ingestion_logs, and read them through v_ingestion_logs, which joins
+-- the two tables into the old row shape.
 WITH il AS (
     INSERT INTO ingestion_logs (external_id, object_type, request_id, ingestion_ts, source_ts, producer_app_name,
                                 producer_app_version, sdk_name, sdk_version, entity, source_metadata, entity_hash)

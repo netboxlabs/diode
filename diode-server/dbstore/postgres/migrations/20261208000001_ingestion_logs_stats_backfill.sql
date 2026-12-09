@@ -7,26 +7,26 @@
 -- claim, final state); each UPDATE writes a new version of the whole row,
 -- entity JSON included, plus an entry in every index, because the
 -- updated_at trigger makes no update HOT. With the changing columns in
--- their own table, ingestion_logs becomes insert-only and each update
--- writes a ~90-byte row and the index entries of the narrow table instead.
+-- their own table, each update writes a ~90-byte row and the index entries
+-- of the narrow table instead.
 --
 -- object_type and ingestion_ts are copies, written once at insert, so the
 -- (state, object_type) counters and the (state, ingestion_ts) index stay on
 -- one table. Nothing updates them on ingestion_logs.
 --
--- This migration creates and fills the table without blocking writers. It
--- runs outside a transaction and commits every batch. The next migration
--- takes the lock and switches over; the one after it validates the foreign
--- key.
+-- Upgrades are rolling: pods of the previous release keep reading and
+-- writing the changing columns on ingestion_logs until the rollout replaces
+-- them. So this release adds the table and keeps those columns, and triggers
+-- keep the two in step in both directions. This migration creates and fills
+-- the table and copies every later write of the previous release to it; the
+-- next one switches the readers and counters to the table and copies the
+-- writes of this release back; the one after it validates the foreign key.
+-- The release after this one drops the columns, their indexes and the
+-- triggers, once no pod of the previous release is left.
 --
--- Writers keep changing ingestion_logs while the backfill runs. A row
--- trigger records the id of every row they insert, update or delete in
--- ingestion_logs_stats_dirty, and ingestion_logs_stats_catch_up() copies
--- those rows again. The switch-over then has only the rows written since the
--- last catch-up to copy under its lock, however large the table is.
---
--- The table has no foreign key yet: checking one would lock every
--- ingestion_logs row the backfill copies. The switch-over adds it.
+-- This migration blocks no writer. It runs outside a transaction and commits
+-- every batch. The table has no foreign key yet: checking one would lock
+-- every ingestion_logs row the backfill copies.
 
 -- Large tenants set a default statement_timeout. goose runs a NO TRANSACTION
 -- migration on one connection, so this holds until the RESET at the end.
@@ -47,62 +47,40 @@ CREATE TABLE IF NOT EXISTS ingestion_logs_stats
 );
 -- +goose StatementEnd
 
-CREATE TABLE IF NOT EXISTS ingestion_logs_stats_dirty (ingestion_log_id INTEGER NOT NULL);
+-- The indexes that involve state or updated_at, built while the table is
+-- empty: once the copy triggers below write it, building one would hold up
+-- every writer of ingestion_logs until it is done. They mirror the ones on
+-- ingestion_logs, except the index on updated_at alone: the
+-- (updated_at, id) index serves the same scans, and every index here is
+-- written on every update.
+--
+-- The index on ingestion_ts lets a count with a time range and no state
+-- filter read this table alone, as the (state, ingestion_ts) index does for
+-- one with a state filter. Through v_ingestion_logs such a count joins both
+-- tables row by row.
+CREATE INDEX IF NOT EXISTS idx_ingestion_logs_stats_state_id ON ingestion_logs_stats (state, ingestion_log_id);
+CREATE INDEX IF NOT EXISTS idx_ingestion_logs_stats_claim_open ON ingestion_logs_stats (ingestion_log_id) WHERE state = 1;
+CREATE INDEX IF NOT EXISTS idx_ingestion_logs_stats_applying ON ingestion_logs_stats (ingestion_log_id) WHERE state = 8;
+CREATE INDEX IF NOT EXISTS idx_ingestion_logs_stats_state_ingestion_ts ON ingestion_logs_stats (state, ingestion_ts);
+CREATE INDEX IF NOT EXISTS idx_ingestion_logs_stats_ingestion_ts ON ingestion_logs_stats (ingestion_ts);
+CREATE INDEX IF NOT EXISTS idx_ingestion_logs_stats_state_updated_at ON ingestion_logs_stats (state, updated_at);
+CREATE INDEX IF NOT EXISTS idx_ingestion_logs_stats_updated_at_id_desc ON ingestion_logs_stats (updated_at DESC, ingestion_log_id DESC);
 
+-- Copies a write of the previous release from ingestion_logs to its stats
+-- row. The upsert takes the row as the writer left it, so it is right
+-- whichever of it and the backfill below gets to the stats row first.
 -- +goose StatementBegin
-CREATE OR REPLACE FUNCTION ingestion_logs_stats_mark_dirty()
+CREATE OR REPLACE FUNCTION ingestion_logs_stats_copy_from_log()
 RETURNS TRIGGER AS $$
 BEGIN
     IF TG_OP = 'DELETE' THEN
-        INSERT INTO ingestion_logs_stats_dirty VALUES (OLD.id);
-    ELSE
-        INSERT INTO ingestion_logs_stats_dirty VALUES (NEW.id);
+        DELETE FROM ingestion_logs_stats WHERE ingestion_log_id = OLD.id;
+        RETURN NULL;
     END IF;
-    RETURN NULL;
-END;
-$$ LANGUAGE plpgsql;
--- +goose StatementEnd
-
--- CREATE TRIGGER waits for the writers that are in flight, so every write
--- the backfill below cannot see is recorded. A rerun keeps the trigger it
--- finds: dropping it would lose the writes in between.
--- +goose StatementBegin
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_trigger
-                   WHERE tgname = 'ingestion_logs_stats_mark_dirty' AND tgrelid = 'ingestion_logs'::regclass) THEN
-        CREATE TRIGGER ingestion_logs_stats_mark_dirty
-            AFTER INSERT OR UPDATE OR DELETE ON ingestion_logs
-            FOR EACH ROW
-            EXECUTE FUNCTION ingestion_logs_stats_mark_dirty();
-    END IF;
-END
-$$;
--- +goose StatementEnd
-
--- Takes the recorded ids and brings their stats rows in line with
--- ingestion_logs: a row that is gone loses its stats row, any other row is
--- copied again. One statement, so the ids and the rows are read from one
--- snapshot; an id a concurrent writer records later stays for the next call.
--- +goose StatementBegin
-CREATE OR REPLACE FUNCTION ingestion_logs_stats_catch_up()
-RETURNS VOID AS $$
-    WITH taken AS (
-        DELETE FROM ingestion_logs_stats_dirty RETURNING ingestion_log_id
-    ), ids AS (
-        SELECT DISTINCT ingestion_log_id AS id FROM taken
-    ), gone AS (
-        DELETE FROM ingestion_logs_stats s
-        USING ids
-        WHERE s.ingestion_log_id = ids.id
-          AND NOT EXISTS (SELECT 1 FROM ingestion_logs il WHERE il.id = ids.id)
-    )
     INSERT INTO ingestion_logs_stats (ingestion_log_id, state, error, requeued_from_state, duplicate_count,
                                       last_seen, updated_at, object_type, ingestion_ts)
-    SELECT il.id, il.state, il.error, il.requeued_from_state, il.duplicate_count, il.last_seen, il.updated_at,
-           il.object_type, il.ingestion_ts
-    FROM ingestion_logs il
-    JOIN ids ON ids.id = il.id
+    VALUES (NEW.id, NEW.state, NEW.error, NEW.requeued_from_state, NEW.duplicate_count,
+            NEW.last_seen, NEW.updated_at, NEW.object_type, NEW.ingestion_ts)
     ON CONFLICT (ingestion_log_id) DO UPDATE
     SET state               = EXCLUDED.state,
         error               = EXCLUDED.error,
@@ -112,11 +90,44 @@ RETURNS VOID AS $$
         updated_at          = EXCLUDED.updated_at,
         object_type         = EXCLUDED.object_type,
         ingestion_ts        = EXCLUDED.ingestion_ts;
-$$ LANGUAGE sql;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
 -- +goose StatementEnd
 
--- A rerun starts from the first id again and skips the rows it already
--- copied.
+-- The previous release always inserts a state; this release inserts none on
+-- ingestion_logs and writes its own stats row. An update made by a trigger
+-- (the copy back from ingestion_logs_stats) is not copied again.
+--
+-- CREATE TRIGGER waits for the writers that are in flight, so the backfill
+-- below sees every row no trigger copies. A rerun keeps the triggers it
+-- finds.
+-- +goose StatementBegin
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger
+                   WHERE tgname = 'ingestion_logs_stats_copy_insert' AND tgrelid = 'ingestion_logs'::regclass) THEN
+        CREATE TRIGGER ingestion_logs_stats_copy_insert
+            AFTER INSERT ON ingestion_logs
+            FOR EACH ROW
+            WHEN (NEW.state IS NOT NULL)
+            EXECUTE FUNCTION ingestion_logs_stats_copy_from_log();
+        CREATE TRIGGER ingestion_logs_stats_copy_update
+            AFTER UPDATE ON ingestion_logs
+            FOR EACH ROW
+            WHEN (pg_trigger_depth() = 0)
+            EXECUTE FUNCTION ingestion_logs_stats_copy_from_log();
+        CREATE TRIGGER ingestion_logs_stats_copy_delete
+            AFTER DELETE ON ingestion_logs
+            FOR EACH ROW
+            EXECUTE FUNCTION ingestion_logs_stats_copy_from_log();
+    END IF;
+END
+$$;
+-- +goose StatementEnd
+
+-- A row the triggers copied first is left as it is. A rerun starts from the
+-- first id again and skips the rows it already copied.
 -- +goose StatementBegin
 DO $$
 DECLARE
@@ -139,37 +150,16 @@ END
 $$;
 -- +goose StatementEnd
 
--- The indexes that involve state or updated_at, built on the narrow table
--- after the bulk load and outside the switch-over lock. They mirror the ones
--- the cutover migration drops from ingestion_logs, except the index on
--- updated_at alone: the (updated_at, id) index serves the same scans, and
--- every index here is written on every update.
---
--- The index on ingestion_ts lets a count with a time range and no state
--- filter read this table alone, as the (state, ingestion_ts) index does for
--- one with a state filter. Through v_ingestion_logs such a count joins both
--- tables row by row.
-CREATE INDEX IF NOT EXISTS idx_ingestion_logs_stats_state_id ON ingestion_logs_stats (state, ingestion_log_id);
-CREATE INDEX IF NOT EXISTS idx_ingestion_logs_stats_claim_open ON ingestion_logs_stats (ingestion_log_id) WHERE state = 1;
-CREATE INDEX IF NOT EXISTS idx_ingestion_logs_stats_applying ON ingestion_logs_stats (ingestion_log_id) WHERE state = 8;
-CREATE INDEX IF NOT EXISTS idx_ingestion_logs_stats_state_ingestion_ts ON ingestion_logs_stats (state, ingestion_ts);
-CREATE INDEX IF NOT EXISTS idx_ingestion_logs_stats_ingestion_ts ON ingestion_logs_stats (ingestion_ts);
-CREATE INDEX IF NOT EXISTS idx_ingestion_logs_stats_state_updated_at ON ingestion_logs_stats (state, updated_at);
-CREATE INDEX IF NOT EXISTS idx_ingestion_logs_stats_updated_at_id_desc ON ingestion_logs_stats (updated_at DESC, ingestion_log_id DESC);
-
--- Column statistics and the visibility map for the first queries after the
--- switch-over.
+-- Column statistics and the visibility map for the first queries of this
+-- release.
 VACUUM (ANALYZE) ingestion_logs_stats;
-
--- The writes recorded so far, copied before the lock rather than under it.
-SELECT ingestion_logs_stats_catch_up();
 
 RESET statement_timeout;
 
 -- +goose Down
 
-DROP TRIGGER IF EXISTS ingestion_logs_stats_mark_dirty ON ingestion_logs;
-DROP FUNCTION IF EXISTS ingestion_logs_stats_mark_dirty();
-DROP FUNCTION IF EXISTS ingestion_logs_stats_catch_up();
-DROP TABLE IF EXISTS ingestion_logs_stats_dirty;
+DROP TRIGGER IF EXISTS ingestion_logs_stats_copy_insert ON ingestion_logs;
+DROP TRIGGER IF EXISTS ingestion_logs_stats_copy_update ON ingestion_logs;
+DROP TRIGGER IF EXISTS ingestion_logs_stats_copy_delete ON ingestion_logs;
+DROP FUNCTION IF EXISTS ingestion_logs_stats_copy_from_log();
 DROP TABLE IF EXISTS ingestion_logs_stats;
