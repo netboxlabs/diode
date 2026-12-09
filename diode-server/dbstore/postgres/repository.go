@@ -653,6 +653,18 @@ func (r *Repository) BulkPersistChangeSets(ctx context.Context, items []ops.Bulk
 		}
 	}
 
+	// Allocate the IDs before the transaction opens. The allocation runs on
+	// the pool, so inside the transaction it would hold one connection while
+	// it waits for a second one, and concurrent calls would starve the pool.
+	var csIDs []int32
+	if len(withChanges) > 0 {
+		var err error
+		csIDs, err = r.allocateChangeSetIDs(ctx, len(withChanges))
+		if err != nil {
+			return nil, fmt.Errorf("failed to allocate change set IDs: %w", err)
+		}
+	}
+
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to start transaction: %w", err)
@@ -662,11 +674,6 @@ func (r *Repository) BulkPersistChangeSets(ctx context.Context, items []ops.Bulk
 	qtx := r.queries.WithTx(tx)
 
 	if len(withChanges) > 0 {
-		csIDs, err := r.allocateChangeSetIDs(ctx, len(withChanges))
-		if err != nil {
-			return nil, fmt.Errorf("failed to allocate change set IDs: %w", err)
-		}
-
 		csParams := make([]postgres.BulkCreateChangeSetsParams, 0, len(withChanges))
 		var allChangeParams []postgres.BulkCreateChangesParams
 
