@@ -78,11 +78,23 @@ func TestStateCountsDeleteTriggerLocksCellsInOrder(t *testing.T) {
 	ctx := context.Background()
 	pool := startMigratedPostgres(t)
 
+	// One statement inserts a FAILED (3) log per object type, with its stats
+	// row. The counter triggers are on ingestion_logs_stats; deleting a log
+	// reaches them through the foreign key cascade.
+	const insertLogs = `
+		WITH il AS (
+			INSERT INTO ingestion_logs (external_id, object_type)
+			SELECT $2::text || ot, ot FROM unnest($1::text[]) ot
+			RETURNING id, object_type
+		)
+		INSERT INTO ingestion_logs_stats (ingestion_log_id, state, object_type)
+		SELECT id, 3, object_type FROM il`
+
 	// In (state, object_type) order the cells are dcim.device, dcim.interface,
 	// dcim.site, ipam.ipaddress, ipam.prefix, ipam.vlan.
 	objectTypes := []string{"ipam.vlan", "dcim.site", "ipam.prefix", "dcim.interface", "ipam.ipaddress", "dcim.device"}
 	for _, objectType := range objectTypes {
-		_, err := pool.Exec(ctx, `INSERT INTO ingestion_logs (external_id, object_type, state) VALUES ($1, $1, 3)`, objectType)
+		_, err := pool.Exec(ctx, insertLogs, []string{objectType}, "")
 		require.NoError(t, err)
 	}
 
@@ -98,13 +110,12 @@ func TestStateCountsDeleteTriggerLocksCellsInOrder(t *testing.T) {
 	holder, err := pool.Begin(ctx)
 	require.NoError(t, err)
 	defer func() { _ = holder.Rollback(ctx) }()
-	_, err = holder.Exec(ctx, `INSERT INTO ingestion_logs (external_id, object_type, state) VALUES ('held', 'dcim.site', 3)`)
+	_, err = holder.Exec(ctx, insertLogs, []string{"dcim.site"}, "held-")
 	require.NoError(t, err)
 
 	writerDone := make(chan error, 1)
 	go func() {
-		_, err := pool.Exec(ctx, `INSERT INTO ingestion_logs (external_id, object_type, state)
-			SELECT 'next-' || ot, ot, 3 FROM unnest($1::text[]) ot`, objectTypes)
+		_, err := pool.Exec(ctx, insertLogs, objectTypes, "next-")
 		writerDone <- err
 	}()
 	waitForBlocked(1, "the writer never blocked on the held counter cell")
