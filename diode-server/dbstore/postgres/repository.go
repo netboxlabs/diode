@@ -454,6 +454,7 @@ func deviationToProto(dbDeviation postgres.VDeviation) (*reconcilerpb.Deviation,
 
 	var deviationErr *reconcilerpb.DeviationError
 	if dbDeviation.Error != nil {
+		deviationErr = &reconcilerpb.DeviationError{}
 		if err := postgres.LoadDeviationError(dbDeviation.Error, deviationErr); err != nil {
 			return nil, fmt.Errorf("failed to load deviation error: %w", err)
 		}
