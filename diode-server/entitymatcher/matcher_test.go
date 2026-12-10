@@ -1007,6 +1007,30 @@ func TestCacheEviction(t *testing.T) {
 	}
 }
 
+func TestResetCacheDropsAllEntries(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))
+	config := &matching.EntityMatchingConfig{
+		Rules:        make(map[string]*matching.EntityMatchingRule),
+		CacheResults: true,
+		MaxCacheSize: 10,
+	}
+	matcher := NewMatcher(&mockNodeFinder{}, config, logger)
+
+	for i := range 3 {
+		entity := &diodepb.Entity{Entity: &diodepb.Entity_Site{Site: &diodepb.Site{Name: fmt.Sprintf("site-%d", i)}}}
+		matcher.setCachedResults(entity, "Site", []matching.MatchResult{})
+	}
+	if len(matcher.cache) != 3 {
+		t.Fatalf("cache size = %d, want 3", len(matcher.cache))
+	}
+
+	matcher.ResetCache()
+
+	if len(matcher.cache) != 0 {
+		t.Errorf("cache size after reset = %d, want 0", len(matcher.cache))
+	}
+}
+
 func TestCacheDisabled(t *testing.T) {
 	mockRepo := &mockNodeFinder{}
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))
