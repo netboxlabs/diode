@@ -185,3 +185,8 @@ RETURNING *;
 UPDATE ingestion_logs
 SET state = 1
 WHERE state = 8;
+
+-- name: FoldIngestionLogStateObjectTypeCountsLog :one
+-- Moves the committed deviation counter log entries into the counters and
+-- returns how many it moved; 0 while another fold or a rebuild runs.
+SELECT fold_ingestion_log_state_object_type_counts_log()::bigint AS folded;

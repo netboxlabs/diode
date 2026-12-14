@@ -503,6 +503,19 @@ func (q *Queries) FindPriorIngestionLogsByEntityHashes(ctx context.Context, enti
 	return items, nil
 }
 
+const foldIngestionLogStateObjectTypeCountsLog = `-- name: FoldIngestionLogStateObjectTypeCountsLog :one
+SELECT fold_ingestion_log_state_object_type_counts_log()::bigint AS folded
+`
+
+// Moves the committed deviation counter log entries into the counters and
+// returns how many it moved; 0 while another fold or a rebuild runs.
+func (q *Queries) FoldIngestionLogStateObjectTypeCountsLog(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, foldIngestionLogStateObjectTypeCountsLog)
+	var folded int64
+	err := row.Scan(&folded)
+	return folded, err
+}
+
 const resetApplyingIngestionLogs = `-- name: ResetApplyingIngestionLogs :exec
 UPDATE ingestion_logs
 SET state = 1
