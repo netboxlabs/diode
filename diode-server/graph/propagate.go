@@ -50,24 +50,24 @@ func (s *Service) propagateNodeUpdates(ctx context.Context) error {
 	updates := s.parseUpdatedNodes()
 
 	// For each node in the cache, check if it contains references to updated nodes
-	for cacheKey, cachedNode := range s.nodeCache {
+	for _, cachedNode := range s.nodeCache {
 		// Check if this node references any updated nodes by examining its data
 		// (Note: we check ALL nodes, even if they were updated themselves, because they
-		// might contain references to OTHER updated nodes that need refreshing)
-		needsUpdate, err := nodeReferencesUpdated(cachedNode, cacheKey, updates)
+		// might contain references to OTHER updated nodes that need refreshing).
+		// updatedNodes is keyed by "nodeType:externalID", while nodeCache is keyed
+		// by content hash, so build the node's own key to skip a self-reference.
+		nodeKey := fmt.Sprintf("%s:%s", cachedNode.NodeType, cachedNode.ExternalID)
+		needsUpdate, err := nodeReferencesUpdated(cachedNode, nodeKey, updates)
 		if err != nil {
 			s.logger.Warn("failed to check node references", "error", err, "node_type", cachedNode.NodeType)
 			continue
 		}
 
 		if needsUpdate {
-			// Regenerate the node data with updated references
-			err = s.refreshNodeWithUpdatedReferences(ctx, cachedNode, updates)
-			if err != nil {
-				s.logger.Warn("failed to refresh node with updated references",
-					"error", err,
-					"node_type", cachedNode.NodeType,
-					"external_id", cachedNode.ExternalID)
+			// Regenerate the node data with updated references. A failed
+			// write aborts the surrounding transaction, so stop here.
+			if err := s.refreshNodeWithUpdatedReferences(ctx, cachedNode, updates); err != nil {
+				return fmt.Errorf("refreshing node %s/%s: %w", cachedNode.NodeType, cachedNode.ExternalID, err)
 			}
 		}
 	}
@@ -137,32 +137,21 @@ func (s *Service) refreshNodeWithUpdatedReferences(ctx context.Context, node *No
 		return fmt.Errorf("marshaling updated node data: %w", err)
 	}
 
-	metadata := existingNode.Metadata
-	if metadata == nil {
-		metadata = json.RawMessage("{}")
-	}
-
+	// The refresh changes only data, so the node is written only when the
+	// refreshed references differ from what it holds.
 	requestKey := fmt.Sprintf("%s:%s", existingNode.NodeType, existingNode.ExternalID)
-
-	if s.seenInThisRequest[requestKey] {
-		_, err = s.repo.UpdateNodeData(ctx, UpdateNodeDataParams{
-			NodeType:   existingNode.NodeType,
-			ExternalID: existingNode.ExternalID,
-			Data:       updatedData,
-			Metadata:   metadata,
-		})
-	} else {
-		_, err = s.repo.UpsertNode(ctx, UpsertNodeParams{
-			ExternalID: existingNode.ExternalID,
-			NodeType:   existingNode.NodeType,
-			Data:       updatedData,
-			Metadata:   metadata,
-		})
-		s.seenInThisRequest[requestKey] = true
-	}
+	_, _, err = s.repo.UpdateNodeIfChanged(ctx, UpdateNodeIfChangedParams{
+		NodeType:        existingNode.NodeType,
+		ExternalID:      existingNode.ExternalID,
+		Data:            updatedData,
+		Metadata:        json.RawMessage("{}"),
+		RequestMetadata: json.RawMessage("{}"),
+		CountSighting:   !s.seenInThisRequest[requestKey],
+	})
 	if err != nil {
 		return fmt.Errorf("updating refreshed node: %w", err)
 	}
+	s.seenInThisRequest[requestKey] = true
 
 	return nil
 }

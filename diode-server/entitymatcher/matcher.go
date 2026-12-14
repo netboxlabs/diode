@@ -870,6 +870,13 @@ func (m *Matcher) setCachedResults(entity *diodepb.Entity, entityType string, re
 	m.cache[key] = results
 }
 
+// ResetCache drops all cached match results.
+func (m *Matcher) ResetCache() {
+	m.cacheMutex.Lock()
+	defer m.cacheMutex.Unlock()
+	clear(m.cache)
+}
+
 func (m *Matcher) clearCacheForEntityType(entityType string) {
 	m.cacheMutex.Lock()
 	defer m.cacheMutex.Unlock()

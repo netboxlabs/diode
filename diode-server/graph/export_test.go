@@ -9,6 +9,9 @@ import (
 	"github.com/netboxlabs/diode/diode-server/matching"
 )
 
+// PruneBatchSize exposes pruneBatchSize for testing.
+const PruneBatchSize = pruneBatchSize
+
 // Exported wrappers for unexported Service methods used by external tests.
 
 func (s *Service) TestFindNodeByTypeAndID(ctx context.Context, nodeType, externalID string) (*Node, error) {
@@ -103,7 +106,6 @@ func ExportIsNonEmptyJSON(raw json.RawMessage) bool {
 
 // Field accessors for Service.
 
-func (s *Service) TestSnapshotRetentionDays() int            { return s.snapshotRetentionDays }
 func (s *Service) TestEntityMatcher() matching.EntityMatcher { return s.entityMatcher }
 func (s *Service) TestNodeCache() map[string]*Node           { return s.nodeCache }
 func (s *Service) TestUpdatedNodes() map[string]*Node        { return s.updatedNodes }

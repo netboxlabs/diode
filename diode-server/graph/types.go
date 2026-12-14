@@ -9,6 +9,10 @@ import (
 // ErrNotFound is a domain sentinel error returned when a requested entity does not exist.
 var ErrNotFound = errors.New("not found")
 
+// ErrTxConflict marks a transaction that the database aborted because of a
+// deadlock or a serialization failure. The work can be retried.
+var ErrTxConflict = errors.New("transaction conflict")
+
 // Node represents a node in the entity graph.
 type Node struct {
 	ID             int64           `json:"id"`
@@ -31,14 +35,6 @@ type Snapshot struct {
 	SequenceNumber int32           `json:"sequence_number"`
 	CreatedAt      time.Time       `json:"created_at"`
 	DataHash       string          `json:"data_hash"`
-}
-
-// SnapshotMetadata represents ingestion metadata associated with a snapshot.
-type SnapshotMetadata struct {
-	ID         int64           `json:"id"`
-	SnapshotID int64           `json:"snapshot_id"`
-	Metadata   json.RawMessage `json:"metadata"`
-	CreatedAt  time.Time       `json:"created_at"`
 }
 
 // Edge represents an edge between two nodes.
@@ -116,6 +112,24 @@ type UpdateNodeDataParams struct {
 	ContentHash *string
 }
 
+// UpdateNodeIfChangedParams contains parameters for a conditional node update.
+type UpdateNodeIfChangedParams struct {
+	NodeType   string
+	ExternalID string
+	Data       json.RawMessage
+	// Metadata is the entity-level metadata. Only a change to its
+	// source_match entry is a node change; its other entries (for example
+	// run_id or job_id) are written like RequestMetadata.
+	Metadata json.RawMessage
+	// RequestMetadata is the request-level metadata (for example run_id). It
+	// changes on every ingestion run, so it is written only together with a
+	// node change or a last_seen_ts refresh.
+	RequestMetadata json.RawMessage
+	ContentHash     *string
+	// CountSighting increments duplicate_count when the update writes.
+	CountSighting bool
+}
+
 // FindNodeParams contains parameters for finding a graph node.
 type FindNodeParams struct {
 	NodeType   string
@@ -173,16 +187,25 @@ type FindLatestSnapshotByHashParams struct {
 	DataHash string
 }
 
-// InsertSnapshotMetadataParams contains parameters for inserting snapshot metadata.
-type InsertSnapshotMetadataParams struct {
+// RecordSnapshotMetadataParams contains parameters for recording snapshot metadata.
+type RecordSnapshotMetadataParams struct {
 	SnapshotID int64
 	Metadata   json.RawMessage
 }
 
-// CleanupExpiredSnapshotsParams contains parameters for cleaning up snapshots by age.
-type CleanupExpiredSnapshotsParams struct {
-	NodeID        int64
-	RetentionDays int32
+// PruneSnapshotSightingsParams contains parameters for one batch of snapshot sighting pruning.
+type PruneSnapshotSightingsParams struct {
+	// OlderThan is the cutoff: sightings created before it are deleted.
+	OlderThan time.Time
+	// BatchSize bounds how many rows one call deletes.
+	BatchSize int32
+}
+
+// PruneSnapshotSightingsResult reports what one batch of pruning deleted.
+type PruneSnapshotSightingsResult struct {
+	// Locked is false when another process held the prune lock, so nothing was deleted.
+	Locked  bool
+	Deleted int64
 }
 
 // GetNodeWithLatestSnapshotParams contains parameters for getting a node with its latest snapshot.

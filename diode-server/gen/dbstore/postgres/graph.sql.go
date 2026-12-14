@@ -11,30 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const cleanupExpiredSnapshots = `-- name: CleanupExpiredSnapshots :exec
-DELETE FROM graph_node_snapshots outer_snap
-WHERE outer_snap.node_id = $1
-  AND outer_snap.created_at < NOW() - make_interval(days => $2::int)
-  AND outer_snap.id != (
+const deleteExpiredSnapshotSightings = `-- name: DeleteExpiredSnapshotSightings :execrows
+DELETE FROM graph_node_snapshot_sightings
+WHERE id IN (
     SELECT s.id
-    FROM graph_node_snapshots s
-    WHERE s.node_id = $1
-    ORDER BY s.sequence_number DESC
-    LIMIT 1
-  )
+    FROM graph_node_snapshot_sightings s
+    WHERE s.created_at < $1::timestamptz
+    LIMIT $2::int
+)
 `
 
-type CleanupExpiredSnapshotsParams struct {
-	NodeID        int64 `json:"node_id"`
-	RetentionDays int32 `json:"retention_days"`
+type DeleteExpiredSnapshotSightingsParams struct {
+	OlderThan pgtype.Timestamptz `json:"older_than"`
+	BatchSize int32              `json:"batch_size"`
 }
 
-// Deletes snapshots older than the specified number of days for a node,
-// but always keeps the latest snapshot regardless of age so the current entity state is never lost.
-// Associated snapshot_metadata rows are cascade-deleted.
-func (q *Queries) CleanupExpiredSnapshots(ctx context.Context, arg CleanupExpiredSnapshotsParams) error {
-	_, err := q.db.Exec(ctx, cleanupExpiredSnapshots, arg.NodeID, arg.RetentionDays)
-	return err
+// Deletes one batch of snapshot sightings created before older_than.
+func (q *Queries) DeleteExpiredSnapshotSightings(ctx context.Context, arg DeleteExpiredSnapshotSightingsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredSnapshotSightings, arg.OlderThan, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const findGraphNode = `-- name: FindGraphNode :one
@@ -680,6 +678,19 @@ func (q *Queries) GetLatestSnapshot(ctx context.Context, nodeID int64) (GraphNod
 	return i, err
 }
 
+const getNewestSnapshotMetadataCreatedAt = `-- name: GetNewestSnapshotMetadataCreatedAt :one
+SELECT created_at FROM graph_node_snapshot_metadata ORDER BY id DESC LIMIT 1
+`
+
+// Returns when the newest row of the old graph_node_snapshot_metadata table
+// was created. No row means the table is empty.
+func (q *Queries) GetNewestSnapshotMetadataCreatedAt(ctx context.Context) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getNewestSnapshotMetadataCreatedAt)
+	var created_at pgtype.Timestamptz
+	err := row.Scan(&created_at)
+	return created_at, err
+}
+
 const getNodeWithLatestSnapshot = `-- name: GetNodeWithLatestSnapshot :one
 SELECT
     n.id, n.external_id, n.node_type, n.data as matching_data, n.duplicate_count, n.last_seen_ts, n.created_at, n.updated_at, n.metadata,
@@ -861,30 +872,6 @@ func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) 
 	return i, err
 }
 
-const insertSnapshotMetadata = `-- name: InsertSnapshotMetadata :one
-INSERT INTO graph_node_snapshot_metadata (snapshot_id, metadata)
-VALUES ($1, $2)
-RETURNING id, snapshot_id, metadata, created_at
-`
-
-type InsertSnapshotMetadataParams struct {
-	SnapshotID int64  `json:"snapshot_id"`
-	Metadata   []byte `json:"metadata"`
-}
-
-// Records ingestion metadata for a snapshot (one row per ingestion event).
-func (q *Queries) InsertSnapshotMetadata(ctx context.Context, arg InsertSnapshotMetadataParams) (GraphNodeSnapshotMetadatum, error) {
-	row := q.db.QueryRow(ctx, insertSnapshotMetadata, arg.SnapshotID, arg.Metadata)
-	var i GraphNodeSnapshotMetadatum
-	err := row.Scan(
-		&i.ID,
-		&i.SnapshotID,
-		&i.Metadata,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
 const listNodes = `-- name: ListNodes :many
 SELECT
     n.id, n.external_id, n.node_type,
@@ -974,7 +961,7 @@ SELECT
 FROM graph_nodes n
 JOIN LATERAL (
     SELECT m.snapshot_id, m.metadata
-    FROM graph_node_snapshot_metadata m
+    FROM graph_node_snapshot_history m
     JOIN graph_node_snapshots s ON s.id = m.snapshot_id
     WHERE s.node_id = n.id
       AND m.metadata @> $1::jsonb
@@ -985,7 +972,7 @@ JOIN graph_node_snapshots snap ON snap.id = sm.snapshot_id
 WHERE
     n.id IN (
         SELECT DISTINCT s2.node_id
-        FROM graph_node_snapshot_metadata m2
+        FROM graph_node_snapshot_history m2
         JOIN graph_node_snapshots s2 ON s2.id = m2.snapshot_id
         WHERE m2.metadata @> $1::jsonb
     )
@@ -1018,7 +1005,7 @@ type ListNodesBySnapshotMetadataRow struct {
 }
 
 // Finds nodes whose snapshots have matching metadata (e.g., run_id).
-// Starts from the metadata table to leverage the GIN index, then joins outward.
+// Starts from the snapshot history to use its GIN indexes, then joins outward.
 // Returns the entity state (snapshot) that was active at the time of the matching ingestion.
 // Uses a subquery to first identify matching nodes, then fetches full data with consistent ordering.
 func (q *Queries) ListNodesBySnapshotMetadata(ctx context.Context, arg ListNodesBySnapshotMetadataParams) ([]ListNodesBySnapshotMetadataRow, error) {
@@ -1058,6 +1045,26 @@ func (q *Queries) ListNodesBySnapshotMetadata(ctx context.Context, arg ListNodes
 		return nil, err
 	}
 	return items, nil
+}
+
+const recordSnapshotMetadata = `-- name: RecordSnapshotMetadata :exec
+INSERT INTO graph_node_snapshot_sightings (snapshot_id, metadata)
+VALUES ($1, $2)
+ON CONFLICT (snapshot_id, metadata_hash) DO NOTHING
+`
+
+type RecordSnapshotMetadataParams struct {
+	SnapshotID int64  `json:"snapshot_id"`
+	Metadata   []byte `json:"metadata"`
+}
+
+// Records that an ingestion saw a snapshot with this metadata. There is one
+// row per (snapshot, metadata) pair. A repeat sighting writes nothing and,
+// unlike DO UPDATE, locks no row, so transactions that share nested nodes do
+// not deadlock on it.
+func (q *Queries) RecordSnapshotMetadata(ctx context.Context, arg RecordSnapshotMetadataParams) error {
+	_, err := q.db.Exec(ctx, recordSnapshotMetadata, arg.SnapshotID, arg.Metadata)
+	return err
 }
 
 const searchGraphNodes = `-- name: SearchGraphNodes :many
@@ -1120,6 +1127,39 @@ func (q *Queries) SearchGraphNodes(ctx context.Context, arg SearchGraphNodesPara
 	return items, nil
 }
 
+const setLocalLockTimeout = `-- name: SetLocalLockTimeout :exec
+SELECT set_config('lock_timeout', $1::text, true)
+`
+
+// Sets lock_timeout for the rest of the current transaction.
+func (q *Queries) SetLocalLockTimeout(ctx context.Context, timeout string) error {
+	_, err := q.db.Exec(ctx, setLocalLockTimeout, timeout)
+	return err
+}
+
+const truncateSnapshotMetadata = `-- name: TruncateSnapshotMetadata :exec
+TRUNCATE graph_node_snapshot_metadata
+`
+
+// Empties the old graph_node_snapshot_metadata table at once.
+func (q *Queries) TruncateSnapshotMetadata(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, truncateSnapshotMetadata)
+	return err
+}
+
+const tryLockSnapshotHistoryPrune = `-- name: TryLockSnapshotHistoryPrune :one
+SELECT pg_try_advisory_xact_lock(2, 0)
+`
+
+// Takes the transaction-scoped lock that lets one process at a time prune
+// snapshot history. Namespace 2 keeps it apart from the snapshot insert lock (1).
+func (q *Queries) TryLockSnapshotHistoryPrune(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockSnapshotHistoryPrune)
+	var pg_try_advisory_xact_lock bool
+	err := row.Scan(&pg_try_advisory_xact_lock)
+	return pg_try_advisory_xact_lock, err
+}
+
 const updateGraphNodeData = `-- name: UpdateGraphNodeData :one
 UPDATE graph_nodes
 SET data = $3, last_seen_ts = NOW(), updated_at = NOW(), metadata = graph_nodes.metadata || $4, content_hash = COALESCE($5, graph_nodes.content_hash)
@@ -1142,6 +1182,74 @@ func (q *Queries) UpdateGraphNodeData(ctx context.Context, arg UpdateGraphNodeDa
 		arg.Data,
 		arg.Metadata,
 		arg.ContentHash,
+	)
+	var i GraphNode
+	err := row.Scan(
+		&i.ID,
+		&i.ExternalID,
+		&i.NodeType,
+		&i.Data,
+		&i.DuplicateCount,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastSeenTs,
+		&i.Metadata,
+		&i.ContentHash,
+	)
+	return i, err
+}
+
+const updateGraphNodeIfChanged = `-- name: UpdateGraphNodeIfChanged :one
+UPDATE graph_nodes
+SET data = $1::jsonb,
+    metadata = graph_nodes.metadata || $2::jsonb || $3::jsonb,
+    content_hash = COALESCE($4::text, graph_nodes.content_hash),
+    duplicate_count = graph_nodes.duplicate_count + CASE WHEN $5::bool THEN 1 ELSE 0 END,
+    last_seen_ts = NOW()
+WHERE graph_nodes.node_type = $6
+  AND graph_nodes.external_id = $7
+  AND (
+    ($4::text IS NULL AND graph_nodes.data IS DISTINCT FROM $1::jsonb)
+    OR graph_nodes.metadata -> 'source_match' IS DISTINCT FROM (graph_nodes.metadata || $3::jsonb) -> 'source_match'
+    OR graph_nodes.content_hash IS DISTINCT FROM COALESCE($4::text, graph_nodes.content_hash)
+    OR graph_nodes.last_seen_ts IS NULL
+    OR graph_nodes.last_seen_ts < NOW() - INTERVAL '1 hour'
+  )
+RETURNING id, external_id, node_type, data, duplicate_count, created_at, updated_at, last_seen_ts, metadata, content_hash
+`
+
+type UpdateGraphNodeIfChangedParams struct {
+	Data            []byte      `json:"data"`
+	RequestMetadata []byte      `json:"request_metadata"`
+	Metadata        []byte      `json:"metadata"`
+	ContentHash     pgtype.Text `json:"content_hash"`
+	CountSighting   bool        `json:"count_sighting"`
+	NodeType        string      `json:"node_type"`
+	ExternalID      string      `json:"external_id"`
+}
+
+// Updates an existing node only when the write changes its content, the
+// source_match entry of its metadata, or when last_seen_ts is more than one
+// hour old. Otherwise it returns no row, so an unchanged node is not rewritten
+// and not locked.
+// With a content hash, the hash decides if the content changed: like the hash,
+// the node data can hold the entity's metadata, and only its source_match
+// entry is content. Without a hash (a reference refresh), the data decides.
+// Node lookups by metadata use only source_match. Other metadata, of the
+// request or of the entity (for example run_id or job_id), can change on every
+// ingestion run, so it is not a change by itself: it is written with a real
+// change or with the hourly refresh. Entity-level metadata wins over
+// request_metadata.
+// The update_graph_nodes_updated_at trigger sets updated_at on every write.
+func (q *Queries) UpdateGraphNodeIfChanged(ctx context.Context, arg UpdateGraphNodeIfChangedParams) (GraphNode, error) {
+	row := q.db.QueryRow(ctx, updateGraphNodeIfChanged,
+		arg.Data,
+		arg.RequestMetadata,
+		arg.Metadata,
+		arg.ContentHash,
+		arg.CountSighting,
+		arg.NodeType,
+		arg.ExternalID,
 	)
 	var i GraphNode
 	err := row.Scan(
@@ -1196,6 +1304,7 @@ INSERT INTO graph_edges (source_node_id, target_node_id, edge_type, properties)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (source_node_id, target_node_id, edge_type)
 DO UPDATE SET properties = EXCLUDED.properties
+WHERE graph_edges.properties IS DISTINCT FROM EXCLUDED.properties
 `
 
 type UpsertGraphEdgeParams struct {
@@ -1205,6 +1314,7 @@ type UpsertGraphEdgeParams struct {
 	Properties   []byte `json:"properties"`
 }
 
+// Skip the write when the edge already holds these properties.
 func (q *Queries) UpsertGraphEdge(ctx context.Context, arg UpsertGraphEdgeParams) error {
 	_, err := q.db.Exec(ctx, upsertGraphEdge,
 		arg.SourceNodeID,
