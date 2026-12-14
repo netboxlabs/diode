@@ -243,6 +243,16 @@ func main() {
 		}
 	}
 
+	// The counter triggers append to a log; this ticker folds it into the
+	// deviation counters.
+	counterTicker := reconciler.NewDeviationCounterTicker(s.Logger(), cfg.DeviationCounterTickInterval.Get(),
+		repository.FoldIngestionLogStateObjectTypeCountsLog, metricRecorder.RecordDeviationCounterTick)
+	if err := s.RegisterComponent(counterTicker); err != nil {
+		s.Logger().Error("failed to register deviation counter ticker", "error", err)
+		metricRecorder.RecordServiceStartupAttempt(ctx, false)
+		os.Exit(1)
+	}
+
 	authorizer := authutil.NewContextAuthorizer(s.Logger())
 	gRPCServer, err := reconciler.NewServer(ctx, s.Logger(), repository, serverInterceptors(authorizer, s.Logger())...)
 	if err != nil {

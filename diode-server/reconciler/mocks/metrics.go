@@ -91,6 +91,42 @@ func (_c *Metrics_RecordChangeSetCreate_Call) RunAndReturn(run func(context.Cont
 	return _c
 }
 
+// RecordDeviationCounterTick provides a mock function with given fields: ctx, success, overran, seconds
+func (_m *Metrics) RecordDeviationCounterTick(ctx context.Context, success bool, overran bool, seconds float64) {
+	_m.Called(ctx, success, overran, seconds)
+}
+
+// Metrics_RecordDeviationCounterTick_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RecordDeviationCounterTick'
+type Metrics_RecordDeviationCounterTick_Call struct {
+	*mock.Call
+}
+
+// RecordDeviationCounterTick is a helper method to define mock.On call
+//   - ctx context.Context
+//   - success bool
+//   - overran bool
+//   - seconds float64
+func (_e *Metrics_Expecter) RecordDeviationCounterTick(ctx interface{}, success interface{}, overran interface{}, seconds interface{}) *Metrics_RecordDeviationCounterTick_Call {
+	return &Metrics_RecordDeviationCounterTick_Call{Call: _e.mock.On("RecordDeviationCounterTick", ctx, success, overran, seconds)}
+}
+
+func (_c *Metrics_RecordDeviationCounterTick_Call) Run(run func(ctx context.Context, success bool, overran bool, seconds float64)) *Metrics_RecordDeviationCounterTick_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(bool), args[2].(bool), args[3].(float64))
+	})
+	return _c
+}
+
+func (_c *Metrics_RecordDeviationCounterTick_Call) Return() *Metrics_RecordDeviationCounterTick_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *Metrics_RecordDeviationCounterTick_Call) RunAndReturn(run func(context.Context, bool, bool, float64)) *Metrics_RecordDeviationCounterTick_Call {
+	_c.Run(run)
+	return _c
+}
+
 // RecordGraphUpsert provides a mock function with given fields: ctx, success, nodeType, duration
 func (_m *Metrics) RecordGraphUpsert(ctx context.Context, success bool, nodeType string, duration float64) {
 	_m.Called(ctx, success, nodeType, duration)

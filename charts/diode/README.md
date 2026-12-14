@@ -2,7 +2,7 @@
 
 A Helm chart for Diode
 
-![Version: 1.15.6](https://img.shields.io/badge/Version-1.15.6-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 1.5.0](https://img.shields.io/badge/AppVersion-1.5.0-informational?style=flat-square)
+![Version: 1.16.0](https://img.shields.io/badge/Version-1.16.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 1.5.0](https://img.shields.io/badge/AppVersion-1.5.0-informational?style=flat-square)
 
 ## Prerequisites
 
@@ -320,6 +320,7 @@ helm show values diode/diode
 | diodeReconciler.config.autoApplyChangesets | string | `"true"` | auto apply changesets |
 | diodeReconciler.config.autoApplyProcessorBatchSize | int | `50` | auto apply processor batch size |
 | diodeReconciler.config.autoApplyProcessorConcurrency | int | `1` | auto apply processor concurrency |
+| diodeReconciler.config.deviationCounterTickInterval | string | `"1s"` | how often the reconciler folds the deviation counter log into the deviation counters (a Go duration, such as 1s or 500ms); the counters lag by about this much, and a fold that takes longer is logged as an error |
 | diodeReconciler.config.diodeToNetBoxClientId | string | `"diode-to-netbox"` | diode to netbox client id |
 | diodeReconciler.config.diodeToNetboxRateLimiterBurst | int | `1` | diode to netbox rate limiter burst |
 | diodeReconciler.config.diodeToNetboxRateLimiterRps | int | `20` | diode to netbox rate limiter rps |
