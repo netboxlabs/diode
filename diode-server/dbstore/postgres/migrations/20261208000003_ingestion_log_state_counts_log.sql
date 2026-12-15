@@ -17,9 +17,7 @@
 -- counters and purges the log. Where each database migrates on its own and a
 -- rollout stops part way, a migrated database's log grows until then, and the
 -- first fold catches it up. The functions keep their names and signatures,
--- so no old call fails. The counters serve only deviation-list totals
--- requested without a time filter, which the plugin never requests, so stale
--- counters lose nothing and mislead no plugin user.
+-- so no old call fails.
 
 -- +goose StatementBegin
 -- Append-only: no unique key beyond the identity, so concurrent writers never
