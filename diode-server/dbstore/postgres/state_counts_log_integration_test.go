@@ -411,10 +411,10 @@ func TestStateCountsLog(t *testing.T) {
 		s.requireCountersMatchRecount()
 	})
 
-	// A reconciler of the previous release bumps the counter cell in its
-	// writing transaction. A rebuild must count that writer once it commits,
-	// not overwrite its bump with a count taken before.
-	t.Run("a rebuild during a writer that bumps a counter cell keeps its bump", func(t *testing.T) {
+	// A transaction whose trigger fired before the migration committed bumped
+	// its counter cell itself. A rebuild must count that writer once it
+	// commits, not overwrite its bump with a count taken before.
+	t.Run("a rebuild during a writer that bumped a counter cell before the migration keeps its bump", func(t *testing.T) {
 		s := newCountsLogSuite(t, pool)
 		s.insertRow(s.pool, "committed", "dcim.site", 1)
 		s.exec(rebuildSQL)
@@ -445,5 +445,47 @@ func TestStateCountsLog(t *testing.T) {
 		folded, err := s.repo.FoldIngestionLogStateObjectTypeCountsLog(s.ctx)
 		require.ErrorIs(t, err, ops.ErrNoCounterLog)
 		require.Zero(t, folded)
+	})
+
+	// The error names the fold function, but the function exists: a role
+	// that may not run it is a failure to report, not a database to skip.
+	t.Run("a fold the database role may not run reports that error", func(t *testing.T) {
+		s := newCountsLogSuite(t, pool)
+		s.exec(`CREATE ROLE no_fold LOGIN PASSWORD 'no_fold'`)
+		s.exec(`REVOKE EXECUTE ON FUNCTION fold_ingestion_log_state_object_type_counts_log() FROM PUBLIC`)
+		t.Cleanup(func() {
+			s.exec(`GRANT EXECUTE ON FUNCTION fold_ingestion_log_state_object_type_counts_log() TO PUBLIC`)
+			s.exec(`DROP ROLE no_fold`)
+		})
+		cfg, err := pgxpool.ParseConfig(pool.Config().ConnString())
+		require.NoError(t, err)
+		cfg.ConnConfig.User, cfg.ConnConfig.Password = "no_fold", "no_fold"
+		noFoldPool, err := pgxpool.NewWithConfig(s.ctx, cfg)
+		require.NoError(t, err)
+		defer noFoldPool.Close()
+
+		_, err = postgres.NewRepository(noFoldPool).FoldIngestionLogStateObjectTypeCountsLog(s.ctx)
+		require.NotErrorIs(t, err, ops.ErrNoCounterLog)
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, err, &pgErr)
+		require.Equal(t, "42501", pgErr.Code)
+	})
+
+	// Only a missing fold function means "not migrated yet": a fold that
+	// fails on another missing function is a failure to report.
+	t.Run("a fold that fails on another missing function reports that error", func(t *testing.T) {
+		s := newCountsLogSuite(t, pool)
+		s.exec(`ALTER FUNCTION fold_ingestion_log_state_object_type_counts_log() RENAME TO fold_kept`)
+		s.exec(`CREATE FUNCTION fold_ingestion_log_state_object_type_counts_log()
+			RETURNS BIGINT AS $$ BEGIN RETURN missing_helper(); END; $$ LANGUAGE plpgsql`)
+		t.Cleanup(func() {
+			s.exec(`DROP FUNCTION fold_ingestion_log_state_object_type_counts_log()`)
+			s.exec(`ALTER FUNCTION fold_kept() RENAME TO fold_ingestion_log_state_object_type_counts_log`)
+		})
+
+		_, err := s.repo.FoldIngestionLogStateObjectTypeCountsLog(s.ctx)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ops.ErrNoCounterLog)
+		require.ErrorContains(t, err, "missing_helper")
 	})
 }

@@ -1,6 +1,7 @@
 package reconciler
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -62,16 +63,19 @@ func (t *DeviationCounterTicker) Stop() error {
 	return nil
 }
 
-// RunDeviationCounterTicker calls fold every interval until ctx is done. A fold
-// that fails or takes longer than interval is logged as an error, and every
-// fold is passed to record. Folds never overlap: of the ticks that fall due
-// during a slow fold, one is kept and the rest dropped.
+// RunDeviationCounterTicker calls fold every interval until ctx is done; a
+// zero interval means one second. A fold that fails or takes longer than
+// interval is logged as an error, and every fold is passed to record. A fold
+// still running after interval is reported once per interval while it runs,
+// as a warning and a failed tick. Folds never overlap: of the ticks that fall
+// due during a slow fold, one is kept and the rest dropped.
 //
 // A tick whose fold reports ops.ErrNoCounterLog is skipped: the database has
 // not been migrated yet, and the triggers still update the counters
 // themselves. Such ticks are neither recorded nor logged as errors; a warning
 // marks when skipping starts and an info line when it stops.
 func RunDeviationCounterTicker(ctx context.Context, logger *slog.Logger, interval time.Duration, fold FoldFunc, record RecordTickFunc) {
+	interval = cmp.Or(interval, time.Second)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	l := &foldLoop{logger: logger, interval: interval, fold: fold, record: record}
@@ -103,7 +107,14 @@ type foldLoop struct {
 // cancelled meanwhile is shutdown, not a failure, and is not reported.
 func (l *foldLoop) tick(ctx context.Context) {
 	start := time.Now()
+	done, watched := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(watched)
+		l.watch(ctx, start, done)
+	}()
 	folded, err := l.fold(ctx)
+	close(done)
+	<-watched
 	took := time.Since(start)
 	if err != nil && ctx.Err() != nil {
 		return
@@ -112,6 +123,29 @@ func (l *foldLoop) tick(ctx context.Context) {
 		return
 	}
 	l.report(ctx, folded, err, took)
+}
+
+// watch reports a fold that has run longer than the interval, once per
+// interval until done closes: a warning, and a failed tick. A fold that waits
+// on a lock has no deadline, and the other replicas' folds skip while it
+// holds the fold lock, so this is how a stuck fold shows.
+func (l *foldLoop) watch(ctx context.Context, start time.Time, done <-chan struct{}) {
+	t := time.NewTicker(l.interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+			running := time.Since(start)
+			if running <= l.interval {
+				continue
+			}
+			l.logger.Warn("the deviation counter fold is still running after the tick interval",
+				"running", running, "interval", l.interval)
+			l.record(ctx, false, true, running.Seconds())
+		}
+	}
 }
 
 // skipped reports whether the tick found no counter log, and logs when
