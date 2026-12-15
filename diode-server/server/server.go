@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/getsentry/sentry-go"
@@ -116,9 +118,15 @@ func (s *Server) RegisterComponent(c Component) error {
 // Run starts the diode Server
 func (s *Server) Run() error {
 	s.logger.Info("starting server", "serverName", s.name, "environment", s.environment, "release", s.release)
-	s.componentGroup.Add(run.SignalHandler(s.ctx, os.Interrupt, os.Kill))
+	s.componentGroup.Add(run.SignalHandler(s.ctx, os.Interrupt, syscall.SIGTERM))
 
-	return s.componentGroup.Run()
+	err := s.componentGroup.Run()
+	var sigErr run.SignalError
+	if errors.As(err, &sigErr) {
+		s.logger.Info("server stopped on signal", "signal", sigErr.Signal.String())
+		return nil
+	}
+	return err
 }
 
 // Recover recovers from a panic

@@ -228,7 +228,7 @@ func TestConsumeIngestionStream(t *testing.T) {
 				metrics: mockMetrics,
 			}
 
-			err := p.consumeIngestionStream(ctx, "test-stream", "test-group", "test-consumer")
+			err := p.consumeIngestionStream(ctx, ctx, "test-stream", "test-group", "test-consumer")
 
 			if tt.expectedError {
 				require.Error(t, err)
