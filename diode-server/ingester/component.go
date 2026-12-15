@@ -170,7 +170,7 @@ func (c *Component) Ingest(ctx context.Context, in *diodepb.IngestRequest) (*dio
 	encodedRequest, err := proto.Marshal(in)
 	if err != nil {
 		c.metrics.RecordIngestRequest(ctx, false)
-		c.logger.Error("failed to marshal request", "error", err, "request", in)
+		c.logger.Error("failed to marshal request", "error", err, "request_id", in.GetId(), "entities", len(in.GetEntities()))
 	}
 
 	for i, v := range in.GetEntities() {
@@ -200,7 +200,7 @@ func (c *Component) Ingest(ctx context.Context, in *diodepb.IngestRequest) (*dio
 	streamID, err := c.streamRouter.GetIngestStreamID(ctx, in)
 	if err != nil {
 		c.metrics.RecordIngestRequest(ctx, false)
-		c.logger.Error("failed to get stream ID", "error", err, "request", in)
+		c.logger.Error("failed to get stream ID", "error", err, "request_id", in.GetId(), "entities", len(in.GetEntities()))
 		return nil, err
 	}
 
@@ -226,7 +226,9 @@ func (c *Component) Ingest(ctx context.Context, in *diodepb.IngestRequest) (*dio
 			c.logger.Warn("rejecting ingest: redis returned OOM on XAdd", "error", err, "streamID", streamID)
 			return nil, status.Error(codes.ResourceExhausted, "redis at maxmemory; retry with backoff")
 		}
-		c.logger.Error("failed to add element to the stream", "error", err, "streamID", streamID, "value", msg)
+		// Not the request itself: entities can carry device configs, which
+		// hold credentials.
+		c.logger.Error("failed to add element to the stream", "error", err, "streamID", streamID, "request_id", in.GetId())
 		return nil, status.Error(codes.Internal, "")
 	}
 

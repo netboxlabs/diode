@@ -285,7 +285,9 @@ func (p *IngestionProcessor) handleStreamMessage(ctx context.Context, msg redis.
 		attribute.Int(telemetry.AttributeEntityCount, len(ingestReq.GetEntities())),
 	)
 
-	p.logger.Debug("handling ingest request", "request", ingestReq)
+	// Not the request itself: entities can carry device configs, which hold
+	// credentials and are removed only in CreateIngestionLogs.
+	p.logger.Debug("handling ingest request", "request_id", ingestReq.GetId(), "entities", len(ingestReq.GetEntities()))
 
 	createIngestionLogsErrs := p.CreateIngestionLogs(ctx, ingestReq, ingestionTs)
 	if len(createIngestionLogsErrs) > 0 {
