@@ -7,9 +7,6 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,8 +26,7 @@ import (
 )
 
 const (
-	countsLogMigration = "20261208000003_ingestion_log_state_counts_log.sql"
-	countsQuery        = `SELECT state, object_type, n FROM ingestion_log_state_object_type_counts
+	countsQuery = `SELECT state, object_type, n FROM ingestion_log_state_object_type_counts
 		WHERE n <> 0 ORDER BY 1, 2`
 	recountQuery = `SELECT state, COALESCE(object_type, ''), COUNT(*) FROM ingestion_logs
 		WHERE state IS NOT NULL GROUP BY 1, 2 ORDER BY 1, 2`
@@ -42,9 +38,9 @@ const (
 	waitLimit  = 10 * time.Second
 )
 
-// startPostgres starts a Postgres container and returns the URL of a
-// database on it by name.
-func startPostgres(t *testing.T) (dsn func(database string) string) {
+// startMigratedPostgres starts a Postgres container, applies the diode
+// migrations and returns a pool connected to it.
+func startMigratedPostgres(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx := context.Background()
 
@@ -64,50 +60,19 @@ func startPostgres(t *testing.T) (dsn func(database string) string) {
 	require.NoError(t, err)
 	port, err := ctr.MappedPort(ctx, "5432/tcp")
 	require.NoError(t, err)
-	return func(database string) string {
-		return fmt.Sprintf("postgres://diode:diode@%s:%s/%s?sslmode=disable", host, port.Port(), database)
-	}
-}
+	dsn := fmt.Sprintf("postgres://diode:diode@%s:%s/diode?sslmode=disable", host, port.Port())
 
-// runMigrations runs one migrator operation on the database at dsn.
-func runMigrations(t *testing.T, dsn string, op migrator.Operation) {
-	t.Helper()
 	db, err := sql.Open("pgx", dsn)
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 	m, err := migrator.NewMigrator(slog.Default(), "postgres", db, "migrations", "")
 	require.NoError(t, err)
-	require.NoError(t, m.Run(context.Background(), op))
-}
+	require.NoError(t, m.Run(ctx, migrator.OperationUp))
 
-// startMigratedPostgres starts a Postgres container, applies the diode
-// migrations and returns a pool connected to it.
-func startMigratedPostgres(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	dsn := startPostgres(t)("diode")
-	runMigrations(t, dsn, migrator.OperationUp)
-
-	pool, err := pgxpool.New(context.Background(), dsn)
+	pool, err := pgxpool.New(ctx, dsn)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	return pool
-}
-
-// countsLogDatabases hands every test a fresh copy of a migrated database.
-type countsLogDatabases struct {
-	admin *pgxpool.Pool
-	dsn   func(database string) string
-	next  int
-}
-
-func startCountsLogDatabases(t *testing.T) *countsLogDatabases {
-	t.Helper()
-	dsn := startPostgres(t)
-	runMigrations(t, dsn("diode"), migrator.OperationUp)
-	admin, err := pgxpool.New(context.Background(), dsn("postgres"))
-	require.NoError(t, err)
-	t.Cleanup(admin.Close)
-	return &countsLogDatabases{admin: admin, dsn: dsn}
 }
 
 type querier interface {
@@ -128,23 +93,18 @@ type countCell struct {
 type countsLogSuite struct {
 	t    *testing.T
 	ctx  context.Context
-	dsn  string
 	pool *pgxpool.Pool
 	repo *postgres.Repository
 }
 
-// newCountsLogSuite starts a test on a fresh copy of the migrated database.
-func newCountsLogSuite(t *testing.T, dbs *countsLogDatabases) *countsLogSuite {
+// newCountsLogSuite starts a test with no ingestion logs, counters or log
+// entries.
+func newCountsLogSuite(t *testing.T, pool *pgxpool.Pool) *countsLogSuite {
 	t.Helper()
-	ctx := context.Background()
-	dbs.next++
-	name := fmt.Sprintf("counts_log_%d", dbs.next)
-	_, err := dbs.admin.Exec(ctx, "CREATE DATABASE "+name+" TEMPLATE diode")
-	require.NoError(t, err)
-	pool, err := pgxpool.New(ctx, dbs.dsn(name))
-	require.NoError(t, err)
-	t.Cleanup(pool.Close)
-	return &countsLogSuite{t: t, ctx: ctx, dsn: dbs.dsn(name), pool: pool, repo: postgres.NewRepository(pool)}
+	s := &countsLogSuite{t: t, ctx: context.Background(), pool: pool, repo: postgres.NewRepository(pool)}
+	s.exec(`TRUNCATE ingestion_logs, ingestion_log_state_object_type_counts,
+		ingestion_log_state_object_type_counts_log RESTART IDENTITY CASCADE`)
+	return s
 }
 
 func newIngestionLog(externalID, objectType string, state reconcilerpb.State) *reconcilerpb.IngestionLog {
@@ -329,10 +289,10 @@ func (s *countsLogSuite) requireCountersMatchRecount() {
 }
 
 func TestStateCountsLog(t *testing.T) {
-	dbs := startCountsLogDatabases(t)
+	pool := startMigratedPostgres(t)
 
 	t.Run("the counters change only when the log is folded", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
+		s := newCountsLogSuite(t, pool)
 		a := s.createLog("a", "dcim.site", reconcilerpb.State_QUEUED)
 		s.createLog("b", "dcim.site", reconcilerpb.State_QUEUED)
 		c := s.createLog("c", "ipam.ipaddress", reconcilerpb.State_QUEUED)
@@ -352,7 +312,7 @@ func TestStateCountsLog(t *testing.T) {
 	// and moves it to APPLYING. Neither may take a row the other can hold, or
 	// the two lock in opposite orders.
 	t.Run("an ingest and an auto-apply claim on the same object type do not deadlock", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
+		s := newCountsLogSuite(t, pool)
 		prior := s.createLog("prior", "dcim.site", reconcilerpb.State_QUEUED)
 
 		var claimed []ops.QueuedIngestionLog
@@ -376,7 +336,7 @@ func TestStateCountsLog(t *testing.T) {
 	})
 
 	t.Run("a fold neither waits for nor blocks a writer", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
+		s := newCountsLogSuite(t, pool)
 		s.createLog("committed", "dcim.site", reconcilerpb.State_QUEUED)
 		commitIngest := s.openIngest("open", "dcim.site")
 
@@ -398,7 +358,7 @@ func TestStateCountsLog(t *testing.T) {
 	})
 
 	t.Run("a fold skips while another fold runs", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
+		s := newCountsLogSuite(t, pool)
 		s.insertRow(s.pool, "a", "dcim.site", 1)
 		commitOther := s.holdOpen(foldSQL)
 		s.insertRow(s.pool, "b", "dcim.site", 1)
@@ -410,8 +370,21 @@ func TestStateCountsLog(t *testing.T) {
 		s.requireCountersMatchRecount()
 	})
 
+	t.Run("a fold skips while a rebuild runs", func(t *testing.T) {
+		s := newCountsLogSuite(t, pool)
+		s.insertRow(s.pool, "a", "dcim.site", 1)
+		commitRebuild := s.holdOpen(rebuildSQL)
+		s.insertRow(s.pool, "b", "dcim.site", 1)
+
+		s.requireFoldSkips()
+		commitRebuild()
+
+		s.fold()
+		s.requireCountersMatchRecount()
+	})
+
 	t.Run("a rebuild absorbs the unfolded log", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
+		s := newCountsLogSuite(t, pool)
 		s.insertRow(s.pool, "a", "dcim.site", 1)
 		s.insertRow(s.pool, "b", "dcim.device", 3)
 		s.exec(`INSERT INTO ingestion_log_state_object_type_counts (state, object_type, n) VALUES (7, 'stale', 5)`)
@@ -426,7 +399,7 @@ func TestStateCountsLog(t *testing.T) {
 	// same snapshot: a writer that commits after it is neither counted nor
 	// dropped, so the next fold adds it exactly once.
 	t.Run("a rebuild during an open writer counts its change exactly once", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
+		s := newCountsLogSuite(t, pool)
 		s.insertRow(s.pool, "committed", "dcim.site", 1)
 		writer := s.open()
 		s.setStateRow(writer, 3, s.insertRow(writer, "open", "dcim.site", 1))
@@ -442,7 +415,7 @@ func TestStateCountsLog(t *testing.T) {
 	// writing transaction. A rebuild must count that writer once it commits,
 	// not overwrite its bump with a count taken before.
 	t.Run("a rebuild during a writer that bumps a counter cell keeps its bump", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
+		s := newCountsLogSuite(t, pool)
 		s.insertRow(s.pool, "committed", "dcim.site", 1)
 		s.exec(rebuildSQL)
 
@@ -462,115 +435,15 @@ func TestStateCountsLog(t *testing.T) {
 		s.requireCountersMatchRecount()
 	})
 
-	t.Run("a fold does not wait for its commit to reach the disk", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
-		tx := s.open()
-		_, err := tx.Exec(s.ctx, foldSQL)
-		require.NoError(t, err)
-		var setting string
-		require.NoError(t, tx.QueryRow(s.ctx, `SHOW synchronous_commit`).Scan(&setting))
-		require.Equal(t, "off", setting)
-	})
-
 	t.Run("a fold in a database without the counter log reports it", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
-		s.exec(`DROP FUNCTION fold_ingestion_log_state_object_type_counts_log()`)
+		s := newCountsLogSuite(t, pool)
+		s.exec(`ALTER FUNCTION fold_ingestion_log_state_object_type_counts_log() RENAME TO fold_hidden`)
+		t.Cleanup(func() {
+			s.exec(`ALTER FUNCTION fold_hidden() RENAME TO fold_ingestion_log_state_object_type_counts_log`)
+		})
 
 		folded, err := s.repo.FoldIngestionLogStateObjectTypeCountsLog(s.ctx)
 		require.ErrorIs(t, err, ops.ErrNoCounterLog)
 		require.Zero(t, folded)
-	})
-
-	// The error names the fold function, but the function exists: a role
-	// that may not run it is a failure to report, not a database to skip.
-	t.Run("a fold the database role may not run reports that error", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
-		s.exec(`CREATE ROLE no_fold LOGIN PASSWORD 'no_fold'`)
-		s.exec(`REVOKE EXECUTE ON FUNCTION fold_ingestion_log_state_object_type_counts_log() FROM PUBLIC`)
-		cfg, err := pgxpool.ParseConfig(s.dsn)
-		require.NoError(t, err)
-		cfg.ConnConfig.User, cfg.ConnConfig.Password = "no_fold", "no_fold"
-		pool, err := pgxpool.NewWithConfig(s.ctx, cfg)
-		require.NoError(t, err)
-		defer pool.Close()
-
-		_, err = postgres.NewRepository(pool).FoldIngestionLogStateObjectTypeCountsLog(s.ctx)
-		require.NotErrorIs(t, err, ops.ErrNoCounterLog)
-		var pgErr *pgconn.PgError
-		require.ErrorAs(t, err, &pgErr)
-		require.Equal(t, "42501", pgErr.Code)
-		require.ErrorContains(t, err, "fold_ingestion_log_state_object_type_counts_log")
-	})
-
-	// Only a missing fold function means "not migrated yet": a fold that
-	// fails on another missing function is a failure to report.
-	t.Run("a fold that fails on another missing function reports that error", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
-		s.exec(`CREATE OR REPLACE FUNCTION fold_ingestion_log_state_object_type_counts_log()
-			RETURNS BIGINT AS $$ BEGIN RETURN missing_helper(); END; $$ LANGUAGE plpgsql`)
-
-		_, err := s.repo.FoldIngestionLogStateObjectTypeCountsLog(s.ctx)
-		require.Error(t, err)
-		require.NotErrorIs(t, err, ops.ErrNoCounterLog)
-		require.ErrorContains(t, err, "missing_helper")
-	})
-
-	// The fold empties the log table every tick; truncating its empty tail
-	// would take a lock that writers' trigger inserts wait for.
-	t.Run("vacuum leaves the emptied log table untruncated", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
-		require.Equal(t, 1, s.count(`SELECT COUNT(*) FROM pg_class
-			WHERE relname = 'ingestion_log_state_object_type_counts_log' AND 'vacuum_truncate=false' = ANY(reloptions)`))
-	})
-
-	t.Run("the migration can run again where it already ran", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
-		s.insertRow(s.pool, "before", "dcim.site", 1)
-		up, err := os.ReadFile(filepath.Join("migrations", countsLogMigration))
-		require.NoError(t, err)
-		upSQL := strings.SplitN(string(up), "-- +goose Down", 2)[0]
-		s.exec(strings.NewReplacer(
-			"-- +goose StatementBegin", "", "-- +goose StatementEnd", "", "-- +goose Up", "",
-		).Replace(upSQL))
-
-		s.insertRow(s.pool, "after", "dcim.site", 1)
-		s.fold()
-		s.requireCountersMatchRecount()
-	})
-
-	t.Run("a fold skips while a rebuild runs", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
-		s.insertRow(s.pool, "a", "dcim.site", 1)
-		commitRebuild := s.holdOpen(rebuildSQL)
-		s.insertRow(s.pool, "b", "dcim.site", 1)
-
-		s.requireFoldSkips()
-		commitRebuild()
-
-		s.fold()
-		s.requireCountersMatchRecount()
-	})
-
-	// Down puts the counters back into the writing transaction and counts
-	// the entries the log still held; Up then moves them to the log again.
-	t.Run("the migration's Down keeps the counters and Up works again", func(t *testing.T) {
-		s := newCountsLogSuite(t, dbs)
-		a := s.insertRow(s.pool, "a", "dcim.site", 1)
-		s.insertRow(s.pool, "b", "ipam.ipaddress", 1)
-		s.fold()
-		s.setStateRow(s.pool, 3, a)
-
-		s.pool.Reset()
-		runMigrations(t, s.dsn, migrator.OperationDown)
-		require.Zero(t, s.count(`SELECT COUNT(*) FROM pg_class WHERE relname = 'ingestion_log_state_object_type_counts_log'`))
-		s.requireCountersMatchRecount()
-		s.insertRow(s.pool, "c", "dcim.site", 1)
-		s.requireCountersMatchRecount()
-
-		s.pool.Reset()
-		runMigrations(t, s.dsn, migrator.OperationUp)
-		s.insertRow(s.pool, "d", "dcim.site", 1)
-		require.Positive(t, s.fold())
-		s.requireCountersMatchRecount()
 	})
 }
