@@ -73,8 +73,9 @@ type IngestionProcessor struct {
 	metrics            Metrics
 	cancel             context.CancelFunc
 	mx                 sync.Mutex
-	graphService       *graph.Service // nil when ENABLE_GRAPH_DB is false
-	graphPruneInterval time.Duration  // 0 means graphHistoryPruneInterval
+	graphService       *graph.Service   // nil when ENABLE_GRAPH_DB is false
+	graphPruneInterval time.Duration    // 0 means graphHistoryPruneInterval
+	deviceConfigs      DeviceConfigSink // nil drops device configs at intake
 }
 
 // IngestionProcessorOps represents the basic operations that the ingestion processor performs
@@ -97,6 +98,14 @@ type ProcessorOption func(*IngestionProcessor)
 func WithGraphService(svc *graph.Service) ProcessorOption {
 	return func(p *IngestionProcessor) {
 		p.graphService = svc
+	}
+}
+
+// WithDeviceConfigSink hands the device configs that entities carry to sink.
+// Without it, device configs are removed at intake and dropped.
+func WithDeviceConfigSink(sink DeviceConfigSink) ProcessorOption {
+	return func(p *IngestionProcessor) {
+		p.deviceConfigs = sink
 	}
 }
 
@@ -360,6 +369,11 @@ func (p *IngestionProcessor) CreateIngestionLogs(ctx context.Context, ingestReq 
 			errs = append(errs, fmt.Errorf("entity at index %d is nil", i))
 			continue
 		}
+		if v.GetDeviceConfig() != nil {
+			// It names no device, so it can be neither reconciled nor delivered.
+			errs = append(errs, fmt.Errorf("entity at index %d: a device_config entity names no device; send the config in Device.config", i))
+			continue
+		}
 
 		objectType, err := netbox.GetObjectType(v)
 		if err != nil {
@@ -367,10 +381,19 @@ func (p *IngestionProcessor) CreateIngestionLogs(ctx context.Context, ingestReq 
 			continue
 		}
 
+		// A device config is not reconciled: it leaves the entity before the
+		// hash, the ingestion log and the graph, and goes to the sink once the
+		// entity passes validation and hashing.
+		delivery := takeDeviceConfig(v)
+
 		hash, err := fingerprinter.GenerateEntityHash(v)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("failed to generate entity hash for index %d: %v", i, err))
 			continue
+		}
+
+		if delivery != nil && p.deviceConfigs != nil {
+			p.deviceConfigs.Enqueue(ctx, delivery)
 		}
 
 		ingestionLog := &reconcilerpb.IngestionLog{
