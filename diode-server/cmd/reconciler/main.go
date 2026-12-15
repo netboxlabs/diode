@@ -245,7 +245,12 @@ func main() {
 
 	// The counter triggers append to a log; this ticker folds it into the
 	// deviation counters.
-	counterTicker := reconciler.NewDeviationCounterTicker(s.Logger(), cfg.DeviationCounterTickInterval.Get(),
+	if cfg.DeviationCounterTickInterval <= 0 {
+		s.Logger().Error("DEVIATION_COUNTER_TICK_INTERVAL must be a positive duration", "value", cfg.DeviationCounterTickInterval)
+		metricRecorder.RecordServiceStartupAttempt(ctx, false)
+		os.Exit(1)
+	}
+	counterTicker := reconciler.NewDeviationCounterTicker(s.Logger(), cfg.DeviationCounterTickInterval,
 		repository.FoldIngestionLogStateObjectTypeCountsLog, metricRecorder.RecordDeviationCounterTick)
 	if err := s.RegisterComponent(counterTicker); err != nil {
 		s.Logger().Error("failed to register deviation counter ticker", "error", err)

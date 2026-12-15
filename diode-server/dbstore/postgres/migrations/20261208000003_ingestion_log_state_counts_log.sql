@@ -140,9 +140,9 @@ $$ LANGUAGE plpgsql;
 -- One statement reads the count and deletes the log entries, from the same
 -- snapshot, so an entry is either counted or kept, never both. Waits for a
 -- running fold and makes later folds skip until it commits. The table lock
--- waits for writers that bump a counter cell themselves (a reconciler of the
--- previous release), so the count includes their rows instead of overwriting
--- their bumps; writers that log their changes never take it.
+-- waits for a transaction whose trigger bumped a counter cell before this
+-- migration committed, so the count includes its rows instead of overwriting
+-- its bump; writers that log their changes never take it.
 CREATE OR REPLACE FUNCTION rebuild_ingestion_log_state_object_type_counts()
 RETURNS VOID AS $$
 BEGIN

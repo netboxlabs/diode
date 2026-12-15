@@ -1,43 +1,11 @@
 package reconciler
 
 import (
-	"cmp"
-	"fmt"
 	"time"
 
 	"github.com/netboxlabs/diode/diode-server/telemetry"
 	"github.com/netboxlabs/diode/diode-server/tls"
 )
-
-// DefaultDeviationCounterTickInterval is the deviation counter tick interval
-// when DEVIATION_COUNTER_TICK_INTERVAL is unset.
-const DefaultDeviationCounterTickInterval = DeviationCounterTickInterval(time.Second)
-
-// DeviationCounterTickInterval is how often the reconciler folds the
-// deviation counter log into the deviation counters. A Config built without
-// envconfig has the zero value, which means DefaultDeviationCounterTickInterval.
-type DeviationCounterTickInterval time.Duration
-
-// Decode reads DEVIATION_COUNTER_TICK_INTERVAL for envconfig. A value that is
-// not a positive duration is an error, so the reconciler does not start: the
-// counters would stop moving.
-func (i *DeviationCounterTickInterval) Decode(value string) error {
-	d, err := time.ParseDuration(value)
-	if err != nil {
-		return err
-	}
-	if d <= 0 {
-		return fmt.Errorf("must be a positive duration, got %s", value)
-	}
-	*i = DeviationCounterTickInterval(d)
-	return nil
-}
-
-// Get returns the interval, or DefaultDeviationCounterTickInterval for the
-// zero value.
-func (i DeviationCounterTickInterval) Get() time.Duration {
-	return time.Duration(cmp.Or(i, DefaultDeviationCounterTickInterval))
-}
 
 // Config is the configuration for the reconciler service
 type Config struct {
@@ -78,9 +46,9 @@ type Config struct {
 
 	// DeviationCounterTickInterval is how often the reconciler folds the
 	// deviation counter log into the counters, so they lag by about this much.
-	// A fold that takes longer is logged as an error. The default tag repeats
-	// DefaultDeviationCounterTickInterval: change both together.
-	DeviationCounterTickInterval DeviationCounterTickInterval `envconfig:"DEVIATION_COUNTER_TICK_INTERVAL" default:"1s"`
+	// A fold that takes longer is logged as an error. The reconciler does not
+	// start with a value that is not positive.
+	DeviationCounterTickInterval time.Duration `envconfig:"DEVIATION_COUNTER_TICK_INTERVAL" default:"1s"`
 
 	// Experimental
 	EnableGraphDB bool `envconfig:"ENABLE_GRAPH_DB" default:"false"`
