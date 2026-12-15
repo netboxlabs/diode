@@ -156,15 +156,44 @@ func TestRunDeviationCounterTicker(t *testing.T) {
 		})
 	}
 
-	t.Run("a fold that outlasts the interval logs an error and records an overrun", func(t *testing.T) {
-		logs, records := runTicker(t, interval, []foldResult{{sleep: 3 * interval}})
+	// A fold of 3.5 intervals has run longer than the interval at 2 and 3
+	// intervals, so it is reported twice while it runs, then once when done.
+	t.Run("a fold that outlasts the interval is reported while it runs and when it ends", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var logs bytes.Buffer
+			metrics := &fakeTickMetrics{}
 
-		require.Len(t, records, 1)
-		require.True(t, records[0].success)
-		require.True(t, records[0].overran)
-		require.GreaterOrEqual(t, records[0].seconds, (3 * interval).Seconds())
-		require.Contains(t, logs, "level=ERROR")
-		require.Contains(t, logs, "took longer than the tick interval")
+			RunDeviationCounterTicker(ctx, slog.New(slog.NewTextHandler(&logs, nil)), interval, func(context.Context) (int64, error) {
+				time.Sleep(3*interval + interval/2)
+				cancel()
+				return 1, nil
+			}, metrics.record)
+
+			require.Equal(t, []tickRecord{
+				{success: false, overran: true, seconds: (2 * interval).Seconds()},
+				{success: false, overran: true, seconds: (3 * interval).Seconds()},
+				{success: true, overran: true, seconds: (3*interval + interval/2).Seconds()},
+			}, metrics.records)
+			require.Equal(t, 2, strings.Count(logs.String(), "still running after the tick interval"))
+			require.Equal(t, 1, strings.Count(logs.String(), "took longer than the tick interval"))
+		})
+	})
+
+	t.Run("a zero interval ticks every second", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second+time.Second/2)
+			defer cancel()
+			folds := 0
+
+			RunDeviationCounterTicker(ctx, slog.New(slog.DiscardHandler), 0, func(context.Context) (int64, error) {
+				folds++
+				return 1, nil
+			}, (&fakeTickMetrics{}).record)
+
+			require.Equal(t, 3, folds)
+		})
 	})
 
 	// runTicker cancels the context while the last fold returns, so that fold
