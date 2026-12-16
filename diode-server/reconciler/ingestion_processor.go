@@ -282,26 +282,35 @@ func (p *IngestionProcessor) consumeIngestionStream(ctx, workCtx context.Context
 		}
 		b.Reset()
 
-		for _, msg := range streams[0].Messages {
-			if workCtx.Err() != nil {
-				p.logger.Warn("ingestion processor aborted its batch, the rest stays pending")
-				return nil
-			}
-			err := p.handleStreamMessage(workCtx, msg)
-			if err != nil {
-				p.logger.Error("failed to handle stream message", "error", err, "message", msg)
-
-				contextMap := map[string]any{
-					"redis_stream_msg_id": msg.ID,
-					"consumer":            redisConsumer,
-					"hostname":            p.hostname,
-				}
-				sentry.CaptureError(fmt.Errorf("failed to handle stream message: %v", err), nil, "Ingestion stream", contextMap)
-
-				return err
-			}
+		if stop, err := p.handleBatch(workCtx, streams[0].Messages, redisConsumer); stop {
+			return err
 		}
 	}
+}
+
+// handleBatch handles the entries of one read in order. It reports stop when
+// the consume loop must end: an entry failed, or workCtx was cancelled and
+// the entries not yet handled stay pending.
+func (p *IngestionProcessor) handleBatch(workCtx context.Context, msgs []redis.XMessage, redisConsumer string) (stop bool, err error) {
+	for _, msg := range msgs {
+		if workCtx.Err() != nil {
+			p.logger.Warn("ingestion processor aborted its batch, the rest stays pending")
+			return true, nil
+		}
+		if err := p.handleStreamMessage(workCtx, msg); err != nil {
+			p.logger.Error("failed to handle stream message", "error", err, "message", msg)
+
+			contextMap := map[string]any{
+				"redis_stream_msg_id": msg.ID,
+				"consumer":            redisConsumer,
+				"hostname":            p.hostname,
+			}
+			sentry.CaptureError(fmt.Errorf("failed to handle stream message: %v", err), nil, "Ingestion stream", contextMap)
+
+			return true, err
+		}
+	}
+	return false, nil
 }
 
 func (p *IngestionProcessor) handleStreamMessage(ctx context.Context, msg redis.XMessage) (err error) {

@@ -120,7 +120,12 @@ func (s *Server) Run() error {
 	s.logger.Info("starting server", "serverName", s.name, "environment", s.environment, "release", s.release)
 	s.componentGroup.Add(run.SignalHandler(s.ctx, os.Interrupt, syscall.SIGTERM))
 
-	err := s.componentGroup.Run()
+	return s.stoppedBySignal(s.componentGroup.Run())
+}
+
+// stoppedBySignal treats a stop on a signal, such as a rollout's SIGTERM, as a
+// clean exit.
+func (s *Server) stoppedBySignal(err error) error {
 	var sigErr run.SignalError
 	if errors.As(err, &sigErr) {
 		s.logger.Info("server stopped on signal", "signal", sigErr.Signal.String())
