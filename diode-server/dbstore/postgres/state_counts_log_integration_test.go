@@ -492,7 +492,7 @@ func TestStateCountsLog(t *testing.T) {
 
 	// A writer whose trigger started with the log body before the migration's
 	// Down commits inserts into the log after it, so the Down leaves the log
-	// table in place for it.
+	// table in place for it, and the next Up empties what it left.
 	t.Run("a writer during the migration's Down does not fail", func(t *testing.T) {
 		s := newCountsLogSuite(t, pool)
 		s.insertRow(s.pool, "before", "dcim.site", 1)
@@ -519,6 +519,13 @@ func TestStateCountsLog(t *testing.T) {
 		})
 		require.NoError(t, holdRebuild.Commit(s.ctx))
 		require.NoError(t, down())
+		s.requireCountersMatchRecount()
+
+		// The writer's entry stays in the log; Up again must not count it twice.
+		require.Equal(t, 1, s.count(logRowsQuery))
+		require.NoError(t, goose.Up(db, "migrations"))
+		require.Zero(t, s.count(logRowsQuery))
+		s.fold()
 		s.requireCountersMatchRecount()
 	})
 }
