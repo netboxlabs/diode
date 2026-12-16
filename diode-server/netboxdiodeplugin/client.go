@@ -246,13 +246,18 @@ func NewClient(options ClientOptions) (*Client, error) {
 		EndpointParams: options.TokenEndpointParams,
 	}
 
-	oauthTransport := &oauth2.Transport{
-		Source: oauthConfig.TokenSource(context.Background()),
-		Base:   otelhttp.NewTransport(headerRT),
+	tokens := &tokenSource{config: oauthConfig, logger: options.Logger}
+	authTransport := &tokenRetryTransport{
+		base: &oauth2.Transport{
+			Source: tokens,
+			Base:   otelhttp.NewTransport(headerRT),
+		},
+		source: tokens,
+		logger: options.Logger,
 	}
 
 	rhttp := retryablehttp.NewClient()
-	rhttp.HTTPClient = &http.Client{Transport: oauthTransport}
+	rhttp.HTTPClient = &http.Client{Transport: authTransport}
 	rhttp.RetryMax = options.MaxRetries
 	rhttp.RetryWaitMin = 150 * time.Millisecond
 	rhttp.RetryWaitMax = 2 * time.Second
