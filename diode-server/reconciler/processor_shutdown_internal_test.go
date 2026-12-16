@@ -28,7 +28,7 @@ func testChangeSet() *changeset.ChangeSet {
 // These tests cover the graceful-shutdown contract shared by AutoApplyProcessor
 // and IngestionLogProcessor. They live in the internal `reconciler` package
 // (not `reconciler_test`) so they can shrink the package-level
-// defaultProcessorGracefulShutdownTimeout var instead of waiting 30s.
+// defaultProcessorGracefulShutdownTimeout var instead of waiting 20s.
 
 func newShutdownTestLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))

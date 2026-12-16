@@ -50,8 +50,11 @@ const (
 // in-progress state (OPEN for plan-only, APPLYING for auto-apply) until
 // the next pod restart calls ResetApplyingIngestionLogs.
 //
+// It stays under the 30s Kubernetes termination grace period, so a drain
+// ends before the pod is killed.
+//
 // Var (not const) so package-internal tests can shrink it.
-var defaultProcessorGracefulShutdownTimeout = 30 * time.Second
+var defaultProcessorGracefulShutdownTimeout = 20 * time.Second
 
 // BackpressureFunc returns true when the processor should back off to reduce
 // Postgres contention (e.g., during heavy Redis stream drain).
