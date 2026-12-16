@@ -202,3 +202,71 @@ func TestIngestionProcessor_StopWhileIdle(t *testing.T) {
 	}
 	require.NoError(t, <-startErr)
 }
+
+// Entries that a read in flight receives after Stop is requested belong to the
+// batch in hand: they are handled, acknowledged and deleted like any other.
+// Entries the read did not receive stay in the stream, undelivered.
+func TestIngestionProcessor_StopDuringReadHandlesWhatTheReadReceived(t *testing.T) {
+	s := miniredis.RunT(t)
+	ctx := context.Background()
+	check := redis.NewClient(&redis.Options{Addr: s.Addr()})
+	t.Cleanup(func() { _ = check.Close() })
+
+	var handled atomic.Int32
+	mockOps := mr.NewIngestionProcessorOps(t)
+	mockOps.On("DefaultBranch", mock.Anything).Return(nil, nil).Maybe()
+	mockOps.EXPECT().BulkCreateIngestionLogs(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(context.Context, []*reconcilerpb.IngestionLog, [][]byte, []string) ([]*ops.CreateIngestionLogResult, error) {
+			handled.Add(1)
+			return []*ops.CreateIngestionLogResult{}, nil
+		}).Maybe()
+	mockMetrics := mr.NewMetrics(t)
+	mockMetrics.On("RecordHandleMessage", mock.Anything, mock.Anything).Return().Maybe()
+	mockMetrics.On("RecordIngestionLogCreate", mock.Anything, mock.Anything).Return().Maybe()
+
+	p := &IngestionProcessor{
+		logger:             slog.New(slog.NewTextHandler(io.Discard, nil)),
+		hostname:           "old-pod",
+		redisClient:        redis.NewClient(&redis.Options{Addr: s.Addr()}),
+		redisStreamClient:  redis.NewClient(&redis.Options{Addr: s.Addr()}),
+		redisStreamID:      shutdownTestStream,
+		redisConsumerGroup: DefaultRedisConsumerGroup,
+		ops:                mockOps,
+		metrics:            mockMetrics,
+	}
+	startErr := make(chan error, 1)
+	go func() { startErr <- p.Start(ctx) }()
+	require.Eventually(t, func() bool { return s.Exists(shutdownTestStream) }, 5*time.Second, 10*time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- p.Stop() }()
+	time.Sleep(20 * time.Millisecond)
+
+	reqBytes, err := proto.Marshal(&diodepb.IngestRequest{
+		Id:       "req",
+		Entities: []*diodepb.Entity{{Entity: &diodepb.Entity_Site{Site: &diodepb.Site{Name: "site"}}}},
+	})
+	require.NoError(t, err)
+	for range 5 {
+		require.NoError(t, check.XAdd(ctx, &redis.XAddArgs{
+			Stream: shutdownTestStream,
+			Values: map[string]any{"request": string(reqBytes), "ingestion_ts": "1720425600"},
+		}).Err())
+	}
+
+	select {
+	case err := <-stopped:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return")
+	}
+	require.NoError(t, <-startErr)
+
+	pending, err := check.XPending(ctx, shutdownTestStream, DefaultRedisConsumerGroup).Result()
+	require.NoError(t, err)
+	require.Zero(t, pending.Count, "entries left pending")
+	require.EqualValues(t, 5-check.XLen(ctx, shutdownTestStream).Val(), handled.Load(),
+		"every entry gone from the stream was handled")
+	t.Logf("handled %d of 5 entries before stopping", handled.Load())
+}
