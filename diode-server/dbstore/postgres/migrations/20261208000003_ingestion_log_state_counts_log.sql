@@ -176,6 +176,12 @@ $$ LANGUAGE plpgsql;
 -- The synchronous bodies of the migrations 20260528000001 (insert,
 -- update), 20261123000001 (delete) and 20260525000001 (rebuild), and a
 -- recount, since the counters miss the entries still in the log.
+--
+-- The log table stays. A writer whose trigger started with the log body
+-- before this Down commits inserts into the log after it, and would fail if
+-- the table were gone. The counters miss that writer's change until the next
+-- rebuild recounts them; its log entry stays behind, and the rebuild after a
+-- later Up empties it.
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION ingestion_log_state_object_type_counts_on_insert()
@@ -270,5 +276,4 @@ $$ LANGUAGE plpgsql;
 -- +goose StatementEnd
 
 DROP FUNCTION IF EXISTS fold_ingestion_log_state_object_type_counts_log();
-DROP TABLE IF EXISTS ingestion_log_state_object_type_counts_log;
 SELECT rebuild_ingestion_log_state_object_type_counts();

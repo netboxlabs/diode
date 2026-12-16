@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx to database/sql compatibility, for goose
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -487,5 +488,37 @@ func TestStateCountsLog(t *testing.T) {
 		require.Error(t, err)
 		require.NotErrorIs(t, err, ops.ErrNoCounterLog)
 		require.ErrorContains(t, err, "missing_helper")
+	})
+
+	// A writer whose trigger started with the log body before the migration's
+	// Down commits inserts into the log after it, so the Down leaves the log
+	// table in place for it.
+	t.Run("a writer during the migration's Down does not fail", func(t *testing.T) {
+		s := newCountsLogSuite(t, pool)
+		s.insertRow(s.pool, "before", "dcim.site", 1)
+		s.fold()
+		db, err := sql.Open("pgx", pool.Config().ConnString())
+		require.NoError(t, err)
+		require.NoError(t, goose.SetDialect("postgres"))
+		t.Cleanup(func() {
+			require.NoError(t, goose.Up(db, "migrations"))
+			_ = db.Close()
+		})
+
+		// The Down's rebuild waits for this lock, so the Down stops after it
+		// replaced the trigger functions and before it commits.
+		holdRebuild := s.open()
+		_, err = holdRebuild.Exec(s.ctx, `LOCK TABLE ingestion_log_state_object_type_counts IN ROW EXCLUSIVE MODE`)
+		require.NoError(t, err)
+		down := s.start(func() error { return goose.DownTo(db, "migrations", 20261204000001) })
+
+		s.requireNoWait(func() error {
+			_, err := s.pool.Exec(s.ctx, `INSERT INTO ingestion_logs (external_id, object_type, state, entity_hash, ingestion_ts)
+				VALUES ('during', 'dcim.site', 1, 'during', 1)`)
+			return err
+		})
+		require.NoError(t, holdRebuild.Commit(s.ctx))
+		require.NoError(t, down())
+		s.requireCountersMatchRecount()
 	})
 }
