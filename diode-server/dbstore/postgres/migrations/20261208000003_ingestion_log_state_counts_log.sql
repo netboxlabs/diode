@@ -7,8 +7,7 @@
 -- the same ingestion logs, cannot deadlock through one. The reconciler calls
 -- fold_ingestion_log_state_object_type_counts_log() on a ticker (by default
 -- every second); one statement moves every committed log entry into the
--- counters. The counters lag the ingestion logs by about one tick. Up is
--- idempotent.
+-- counters. The counters lag the ingestion logs by about one tick.
 --
 -- Rolling updates: reconcilers of the previous release run against these
 -- functions without a ticker. Their writes still reach the log through the
@@ -33,6 +32,11 @@ CREATE TABLE IF NOT EXISTS ingestion_log_state_object_type_counts_log (
     delta       BIGINT NOT NULL
 ) WITH (vacuum_truncate = false);
 -- +goose StatementEnd
+
+-- No writer appends to the log before this migration commits, so any entry
+-- in it was left behind by the Down and is already counted, or missed until
+-- the next rebuild: folding it would count it twice.
+DELETE FROM ingestion_log_state_object_type_counts_log;
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION ingestion_log_state_object_type_counts_on_insert()
