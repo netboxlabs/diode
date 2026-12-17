@@ -54,4 +54,9 @@ type Config struct {
 	// entity state. graph.Service.ListEntities metadata filters find nothing
 	// older. 0 keeps it forever. Only used when graph DB is enabled.
 	GraphSnapshotHistoryRetentionDays uint16 `envconfig:"GRAPH_SNAPSHOT_HISTORY_RETENTION_DAYS" default:"7"`
+
+	// TransformFile is the path of a Bloblang script that rewrites every
+	// ingested entity before its ingestion log is created. Empty turns the
+	// transform off.
+	TransformFile string `envconfig:"RECONCILER_TRANSFORM_FILE" default:""`
 }
