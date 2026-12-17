@@ -1,6 +1,6 @@
 // Generated code. DO NOT EDIT.
-// Source: NetBox v4.7.0
-// Timestamp: 2026-09-02 20:52:39Z
+// Source: NetBox v4.8.0-pre
+// Timestamp: 2026-12-14 14:23:51Z
 package netbox
 
 import (
@@ -219,6 +219,8 @@ const (
 	CoolingSourceObjectTypeName             = "Cooling Source"
 	ModuleBayTypeObjectType                 = "dcim.modulebaytype"
 	ModuleBayTypeObjectTypeName             = "Module Bay Type"
+	MACBlockObjectType                      = "dcim.macblock"
+	MACBlockObjectTypeName                  = "MAC Block"
 	DeviceConfigObjectType                  = "dcim.deviceconfig"
 	DeviceConfigObjectTypeName              = "Device Config"
 )
@@ -329,6 +331,7 @@ var entityTypeMap = map[reflect.Type]string{
 	reflect.TypeOf((*pb.Entity_CoolingOutflow)(nil)):            CoolingOutflowObjectType,
 	reflect.TypeOf((*pb.Entity_CoolingSource)(nil)):             CoolingSourceObjectType,
 	reflect.TypeOf((*pb.Entity_ModuleBayType)(nil)):             ModuleBayTypeObjectType,
+	reflect.TypeOf((*pb.Entity_MacBlock)(nil)):                  MACBlockObjectType,
 }
 
 func GetObjectType(entity *pb.Entity) (string, error) {
@@ -549,6 +552,8 @@ func GetObjectTypeName(objectType string) (string, error) {
 		return CoolingSourceObjectTypeName, nil
 	case ModuleBayTypeObjectType:
 		return ModuleBayTypeObjectTypeName, nil
+	case MACBlockObjectType:
+		return MACBlockObjectTypeName, nil
 	case DeviceConfigObjectType:
 		return DeviceConfigObjectTypeName, nil
 	default:
@@ -636,6 +641,8 @@ func GetPrimaryValue(entity *pb.Entity) (string, error) {
 		return fmt.Sprintf("%v", e.Location.Name), nil
 	case *pb.Entity_MacAddress:
 		return fmt.Sprintf("%v", e.MacAddress.MacAddress), nil
+	case *pb.Entity_MacBlock:
+		return fmt.Sprintf("%v", e.MacBlock.Prefix), nil
 	case *pb.Entity_Manufacturer:
 		return fmt.Sprintf("%v", e.Manufacturer.Name), nil
 	case *pb.Entity_ModuleBay:
