@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -923,4 +925,23 @@ func (r *Repository) ClaimQueuedForAutoApply(ctx context.Context, batchSize int3
 // ResetApplyingIngestionLogs resets any ingestion logs stuck in APPLYING state back to OPEN.
 func (r *Repository) ResetApplyingIngestionLogs(ctx context.Context) error {
 	return r.queries.ResetApplyingIngestionLogs(ctx)
+}
+
+// undefinedFunction is the Postgres SQLSTATE undefined_function.
+const undefinedFunction = "42883"
+
+// foldFunction is the Postgres function that folds the deviation counter log.
+const foldFunction = "fold_ingestion_log_state_object_type_counts_log"
+
+// FoldIngestionLogStateObjectTypeCountsLog moves at most maxEntries of the
+// oldest committed deviation counter log entries into the counters and
+// returns how many it moved. It returns ops.ErrNoCounterLog when the database
+// has no fold function yet.
+func (r *Repository) FoldIngestionLogStateObjectTypeCountsLog(ctx context.Context, maxEntries int32) (int64, error) {
+	folded, err := r.queries.FoldIngestionLogStateObjectTypeCountsLog(ctx, maxEntries)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == undefinedFunction && strings.Contains(pgErr.Message, foldFunction) {
+		return 0, ops.ErrNoCounterLog
+	}
+	return folded, err
 }

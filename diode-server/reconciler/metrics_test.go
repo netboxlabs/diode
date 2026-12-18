@@ -2,6 +2,7 @@ package reconciler_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric/noop"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/netboxlabs/diode/diode-server/reconciler"
 	"github.com/netboxlabs/diode/diode-server/telemetry"
@@ -300,4 +303,32 @@ func TestMetricRecorder_RecordServiceStartupAttempt(t *testing.T) {
 			recorder.RecordServiceStartupAttempt(ctx, tt.success)
 		})
 	}
+}
+
+func TestMetricRecorder_RecordDeviationCounterTick(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test")
+	recorder, err := reconciler.NewMetricRecorder(meter, "test")
+	require.NoError(t, err)
+
+	recorder.RecordDeviationCounterTick(context.Background(), true, false, 0.02)
+	recorder.RecordDeviationCounterTick(context.Background(), false, true, 1.5)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	var hist metricdata.Histogram[float64]
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if strings.HasSuffix(m.Name, "_reconciler_deviation_counter_tick_duration_seconds") {
+				hist = m.Data.(metricdata.Histogram[float64])
+			}
+		}
+	}
+	sums := map[[2]bool]float64{}
+	for _, dp := range hist.DataPoints {
+		success, _ := dp.Attributes.Value("success")
+		overran, _ := dp.Attributes.Value("overran")
+		sums[[2]bool{success.AsBool(), overran.AsBool()}] = dp.Sum
+	}
+	require.Equal(t, map[[2]bool]float64{{true, false}: 0.02, {false, true}: 1.5}, sums)
 }
