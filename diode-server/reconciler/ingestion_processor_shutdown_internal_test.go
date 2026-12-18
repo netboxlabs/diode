@@ -16,6 +16,8 @@ import (
 
 	"github.com/netboxlabs/diode/diode-server/gen/diode/v1/diodepb"
 	"github.com/netboxlabs/diode/diode-server/gen/diode/v1/reconcilerpb"
+	"github.com/netboxlabs/diode/diode-server/graph"
+	gm "github.com/netboxlabs/diode/diode-server/graph/mocks"
 	mr "github.com/netboxlabs/diode/diode-server/reconciler/mocks"
 	"github.com/netboxlabs/diode/diode-server/reconciler/ops"
 )
@@ -269,4 +271,81 @@ func TestIngestionProcessor_StopDuringReadHandlesWhatTheReadReceived(t *testing.
 	require.EqualValues(t, 5-check.XLen(ctx, shutdownTestStream).Val(), handled.Load(),
 		"every entry gone from the stream was handled")
 	t.Logf("handled %d of 5 entries before stopping", handled.Load())
+}
+
+func newIdleShutdownTestProcessor(t *testing.T) (*IngestionProcessor, *miniredis.Miniredis) {
+	t.Helper()
+	s := miniredis.RunT(t)
+	return &IngestionProcessor{
+		logger:             slog.New(slog.NewTextHandler(io.Discard, nil)),
+		hostname:           "pod",
+		redisClient:        redis.NewClient(&redis.Options{Addr: s.Addr()}),
+		redisStreamClient:  redis.NewClient(&redis.Options{Addr: s.Addr()}),
+		redisStreamID:      shutdownTestStream,
+		redisConsumerGroup: DefaultRedisConsumerGroup,
+	}, s
+}
+
+// Stop on a processor that never started only closes its clients.
+func TestIngestionProcessor_StopWhenStartNeverRan(t *testing.T) {
+	p, _ := newIdleShutdownTestProcessor(t)
+	stopped := make(chan error, 1)
+	go func() { stopped <- p.Stop() }()
+	select {
+	case err := <-stopped:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return")
+	}
+}
+
+// Start, and so Stop, wait for a graph-history prune in flight: callers may
+// release the database pool as soon as they return.
+func TestIngestionProcessor_StopWaitsForPruneInFlight(t *testing.T) {
+	graphRepo := new(gm.Repository)
+	inPrune := make(chan struct{})
+	release := make(chan struct{})
+	var once atomic.Bool
+	graphRepo.EXPECT().PruneSnapshotSightings(mock.Anything, mock.Anything).
+		RunAndReturn(func(context.Context, graph.PruneSnapshotSightingsParams) (graph.PruneSnapshotSightingsResult, error) {
+			if once.CompareAndSwap(false, true) {
+				close(inPrune)
+				<-release
+			}
+			return graph.PruneSnapshotSightingsResult{Locked: true}, nil
+		})
+	graphRepo.EXPECT().EmptyExpiredSnapshotMetadata(mock.Anything, mock.Anything).Return(false, nil).Maybe()
+
+	p, _ := newIdleShutdownTestProcessor(t)
+	p.Config = Config{GraphSnapshotHistoryRetentionDays: 2}
+	p.graphService = graph.NewService(graphRepo, slog.New(slog.DiscardHandler))
+	p.graphPruneInterval = time.Millisecond
+
+	startErr := make(chan error, 1)
+	go func() { startErr <- p.Start(context.Background()) }()
+	select {
+	case <-inPrune:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no prune ran")
+	}
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- p.Stop() }()
+	// Longer than the read block, so the consume loop has exited by now.
+	select {
+	case <-startErr:
+		t.Fatal("Start returned while a prune was in flight")
+	case <-stopped:
+		t.Fatal("Stop returned while a prune was in flight")
+	case <-time.After(1500 * time.Millisecond):
+	}
+	close(release)
+
+	select {
+	case err := <-stopped:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return after the prune finished")
+	}
+	require.NoError(t, <-startErr)
 }

@@ -75,14 +75,11 @@ type IngestionProcessor struct {
 	graphPruneInterval time.Duration    // 0 means graphHistoryPruneInterval
 	deviceConfigs      DeviceConfigSink // nil drops device configs at intake
 
-	// mx protects the lifecycle fields below, set by Start and read by
-	// Stop/shutdown. They follow the IngestionLogProcessor lifecycle:
-	// readCancel asks the loop to stop reading and finish the batch in hand,
-	// workCancel aborts that batch, done closes when the loop has exited.
-	mx         sync.Mutex
-	readCancel context.CancelFunc
-	workCancel context.CancelFunc
-	done       chan struct{}
+	// mx protects cancel and done, set by Start and read by Stop. cancel asks
+	// the consume loop to stop reading, done closes when Start has returned.
+	mx     sync.Mutex
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 // IngestionProcessorOps represents the basic operations that the ingestion processor performs
@@ -154,57 +151,66 @@ func (p *IngestionProcessor) Name() string {
 func (p *IngestionProcessor) Start(ctx context.Context) error {
 	p.logger.Info("starting component", "name", p.Name())
 
-	workCtx, workCancel := context.WithCancel(context.WithoutCancel(ctx))
-	readCtx, readCancel := context.WithCancel(workCtx)
+	// Cancelling ctx is the request to stop, from the caller or from Stop.
+	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	defer close(done)
 
 	p.mx.Lock()
-	p.readCancel = readCancel
-	p.workCancel = workCancel
-	p.done = done
+	p.cancel, p.done = cancel, done
 	p.mx.Unlock()
 
-	var watchWG sync.WaitGroup
-	watchWG.Add(1)
-	go func() {
-		defer watchWG.Done()
-		select {
-		case <-ctx.Done():
-			p.shutdown()
-		case <-done:
-		}
+	var pruning sync.WaitGroup
+	if p.graphService != nil && p.Config.GraphSnapshotHistoryRetentionDays > 0 {
+		pruning.Go(func() { p.pruneGraphHistory(ctx) })
+	}
+	// Stop the pruning before Start returns: callers may release the
+	// database pool as soon as it does.
+	defer func() {
+		cancel()
+		pruning.Wait()
 	}()
 
-	err := p.run(readCtx, workCtx)
-	workCancel()
-	close(done)
-	watchWG.Wait()
-	return err
+	workCtx, abort := p.drainContext(ctx, defaultProcessorGracefulShutdownTimeout)
+	defer abort()
+
+	return p.consumeIngestionStream(ctx, workCtx, p.redisStreamID, p.redisConsumerGroup, fmt.Sprintf("%s-%s", p.redisConsumerGroup, p.hostname))
 }
 
-func (p *IngestionProcessor) run(readCtx, workCtx context.Context) error {
-	if p.graphService != nil && p.Config.GraphSnapshotHistoryRetentionDays > 0 {
-		// Stop the pruning before Start returns: callers may release the
-		// database pool as soon as it does.
-		pruneCtx, stopPrune := context.WithCancel(readCtx)
-		pruneDone := make(chan struct{})
-		go func() {
-			defer close(pruneDone)
-			p.pruneGraphHistory(pruneCtx)
-		}()
-		defer func() {
-			stopPrune()
-			<-pruneDone
-		}()
+// drainContext returns the context that entries are handled with. A request
+// to stop does not cancel it: the batch in hand gets timeout to finish, then
+// it is aborted and its unhandled entries stay pending. The returned func
+// releases the context.
+func (p *IngestionProcessor) drainContext(stopCtx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	workCtx, abort := context.WithCancel(context.WithoutCancel(stopCtx))
+	disarm := context.AfterFunc(stopCtx, func() {
+		select {
+		case <-workCtx.Done():
+		case <-time.After(timeout):
+			p.logger.Warn("ingestion processor did not finish its batch within timeout, forcing cancel",
+				"name", p.Name(), "timeout", timeout)
+			abort()
+		}
+	})
+	return workCtx, func() {
+		disarm()
+		abort()
 	}
-	return p.consumeIngestionStream(readCtx, workCtx, p.redisStreamID, p.redisConsumerGroup, fmt.Sprintf("%s-%s", p.redisConsumerGroup, p.hostname))
 }
 
-// Stop stops the component. It waits for the batch in hand to finish, up to
-// defaultProcessorGracefulShutdownTimeout, before it closes the Redis clients.
+// Stop stops the component. It waits for Start to return, which finishes the
+// batch in hand first, before it closes the Redis clients.
 func (p *IngestionProcessor) Stop() error {
 	p.logger.Info("stopping component", "name", p.Name())
-	p.shutdown()
+
+	p.mx.Lock()
+	cancel, done := p.cancel, p.done
+	p.mx.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
+
 	redisClientErr := p.redisClient.Close()
 	redisStreamErr := p.redisStreamClient.Close()
 
@@ -215,29 +221,6 @@ func (p *IngestionProcessor) Stop() error {
 // client does not end a blocking read when its ctx is cancelled, so this is
 // how long an idle processor takes to notice a stop.
 const ingestStreamReadBlock = time.Second
-
-// shutdown asks the consume loop to finish the batch in hand and waits for it.
-// A batch still running after defaultProcessorGracefulShutdownTimeout is
-// aborted: its unhandled entries stay pending.
-func (p *IngestionProcessor) shutdown() {
-	p.mx.Lock()
-	readCancel, workCancel, done := p.readCancel, p.workCancel, p.done
-	p.mx.Unlock()
-
-	if readCancel == nil || done == nil {
-		return
-	}
-	readCancel()
-
-	select {
-	case <-done:
-	case <-time.After(defaultProcessorGracefulShutdownTimeout):
-		p.logger.Warn("ingestion processor did not finish its batch within timeout, forcing cancel",
-			"name", p.Name(), "timeout", defaultProcessorGracefulShutdownTimeout)
-		workCancel()
-		<-done
-	}
-}
 
 // consumeIngestionStream reads with ctx and handles entries with workCtx:
 // cancelling ctx stops the reads but lets the batch in hand finish.
