@@ -228,7 +228,7 @@ func TestConsumeIngestionStream(t *testing.T) {
 				metrics: mockMetrics,
 			}
 
-			err := p.consumeIngestionStream(ctx, "test-stream", "test-group", "test-consumer")
+			err := p.consumeIngestionStream(ctx, ctx, "test-stream", "test-group", "test-consumer")
 
 			if tt.expectedError {
 				require.Error(t, err)
@@ -452,4 +452,49 @@ func TestHandleStreamMessageLogsWhenDeleteFails(t *testing.T) {
 
 	require.Contains(t, logs.String(), "failed to delete stream entry")
 	require.Contains(t, logs.String(), msg.ID)
+}
+
+// A failed read backs off and reads again. NOGROUP means the group is gone:
+// the loop recreates it before the next read. A stop during the backoff ends
+// the loop without an error.
+func TestConsumeIngestionStreamReadErrors(t *testing.T) {
+	tests := []struct {
+		name         string
+		readErrs     []string
+		recreateErr  string
+		groupCreates int
+	}{
+		{name: "stop during backoff", readErrs: []string{"read failed"}, groupCreates: 1},
+		{name: "NOGROUP recreates the group", readErrs: []string{"NOGROUP No such key"}, recreateErr: "recreate failed", groupCreates: 2},
+		{name: "reads again after backoff", readErrs: []string{"read failed", "read failed"}, groupCreates: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			client := new(mr.RedisClient)
+
+			client.On("XGroupCreateMkStream", mock.Anything, "test-stream", "test-group", "$").Return(redis.NewStatusCmd(ctx)).Once()
+			if tt.groupCreates > 1 {
+				recreate := redis.NewStatusCmd(ctx)
+				recreate.SetErr(errors.New(tt.recreateErr))
+				client.On("XGroupCreateMkStream", mock.Anything, "test-stream", "test-group", "$").Return(recreate).Once()
+			}
+			for i, msg := range tt.readErrs {
+				read := redis.NewXStreamSliceCmd(ctx)
+				read.SetErr(errors.New(msg))
+				call := client.On("XReadGroup", mock.Anything, mock.Anything).Return(read).Once()
+				if i == len(tt.readErrs)-1 {
+					call.Run(func(mock.Arguments) { cancel() })
+				}
+			}
+
+			p := &IngestionProcessor{
+				redisStreamClient: client,
+				logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+			}
+			require.NoError(t, p.consumeIngestionStream(ctx, ctx, "test-stream", "test-group", "test-consumer"))
+			client.AssertExpectations(t)
+		})
+	}
 }

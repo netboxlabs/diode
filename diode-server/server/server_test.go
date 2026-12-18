@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -175,6 +178,50 @@ func TestRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Kubernetes stops a pod with SIGTERM. The server must stop its components
+// on it, so they finish their work before the pod is killed.
+func TestRunStopsOnSIGTERM(t *testing.T) {
+	// Keep SIGTERM from killing the test binary if it arrives before Run
+	// listens for it.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+
+	s := server.New(context.Background(), "diode-test-server", version.Release())
+	require.NoError(t, s.RegisterComponent(&BlockingComponent{stop: make(chan struct{})}))
+
+	ran := make(chan error, 1)
+	go func() { ran <- s.Run() }()
+
+	deadline := time.After(2 * time.Second)
+	for {
+		require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
+		select {
+		case err := <-ran:
+			require.NoError(t, err)
+			return
+		case <-deadline:
+			t.Fatal("server did not stop on SIGTERM")
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// BlockingComponent runs until Stop is called.
+type BlockingComponent struct{ stop chan struct{} }
+
+func (c *BlockingComponent) Name() string { return "blocking" }
+
+func (c *BlockingComponent) Start(_ context.Context) error {
+	<-c.stop
+	return nil
+}
+
+func (c *BlockingComponent) Stop() error {
+	close(c.stop)
+	return nil
 }
 
 type NoopComponent struct{}
