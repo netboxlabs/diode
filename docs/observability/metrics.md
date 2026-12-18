@@ -27,7 +27,7 @@
 - `diode_reconciler_change_set_apply_total` - Change sets applied (success)
 - `diode_reconciler_change_create_total` - Individual changes created
 - `diode_reconciler_change_apply_total` - Individual changes applied
-- `diode_reconciler_deviation_counter_tick_duration_seconds` - Deviation counter folds per tick, histogram (`success`, `overran`); `success="false"` counts failed folds and folds still running after the tick interval
+- `diode_reconciler_deviation_counter_tick_duration_seconds` - Deviation counter folding per tick, histogram (`success`, `overran`); one observation per tick, whatever the number of batches it folded; `success="false"` counts ticks whose fold failed or timed out, `overran="true"` ticks that took longer than the tick interval, such as while a large counter log drains
 
 
 ## Configuration Overview

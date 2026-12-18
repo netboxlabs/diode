@@ -81,7 +81,7 @@ var ReconcilerMetricDefinitions = map[string]otel.MetricDefinition{
 		Type: otel.Histogram,
 		Unit: otel.Seconds,
 		Description: "Duration of folding the deviation counter log into the deviation counters, per tick; " +
-			"success=false counts failed folds, overran=true folds that took longer than the tick interval",
+			"success=false counts ticks whose fold failed or timed out, overran=true ticks that took longer than the tick interval",
 		Attributes: []string{"success", "overran"},
 		Boundaries: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0},
 	},
@@ -105,9 +105,9 @@ type Metrics interface {
 	RecordChangeSetApply(ctx context.Context, success bool, changes int64)
 	// RecordGraphUpsert records the duration of a graph entity upsert
 	RecordGraphUpsert(ctx context.Context, success bool, nodeType string, duration float64)
-	// RecordDeviationCounterTick records one fold of the deviation counter log:
-	// whether it succeeded, whether it took longer than the tick interval, and
-	// how long it took
+	// RecordDeviationCounterTick records one tick's folding of the deviation
+	// counter log: whether it succeeded, whether it took longer than the tick
+	// interval, and how long it took
 	RecordDeviationCounterTick(ctx context.Context, success, overran bool, seconds float64)
 }
 
@@ -216,7 +216,7 @@ func (r *MetricRecorder) RecordGraphUpsert(ctx context.Context, success bool, no
 	r.mr.RecordHistogram(ctx, "graph.upsert.duration", duration, attrs...)
 }
 
-// RecordDeviationCounterTick records one fold of the deviation counter log
+// RecordDeviationCounterTick records one tick's folding of the deviation counter log
 func (r *MetricRecorder) RecordDeviationCounterTick(ctx context.Context, success, overran bool, seconds float64) {
 	attrs := append([]attribute.KeyValue{
 		attribute.Bool("success", success),

@@ -6,8 +6,9 @@
 -- counter cell, and an ingest transaction and the auto-apply claim, which lock
 -- the same ingestion logs, cannot deadlock through one. The reconciler calls
 -- fold_ingestion_log_state_object_type_counts_log() on a ticker (by default
--- every second); one statement moves every committed log entry into the
--- counters. The counters lag the ingestion logs by about one tick.
+-- every second), in batches until the log is empty; each call moves a batch
+-- of committed log entries into the counters. The counters lag the ingestion
+-- logs by about one tick, and longer while a large log drains.
 --
 -- Rolling updates: reconcilers of the previous release run against these
 -- functions without a ticker. Their writes still reach the log through the
@@ -32,11 +33,6 @@ CREATE TABLE IF NOT EXISTS ingestion_log_state_object_type_counts_log (
     delta       BIGINT NOT NULL
 ) WITH (vacuum_truncate = false);
 -- +goose StatementEnd
-
--- No writer appends to the log before this migration commits, so any entry
--- in it was left behind by the Down and is already counted, or missed until
--- the next rebuild: folding it would count it twice.
-DELETE FROM ingestion_log_state_object_type_counts_log;
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION ingestion_log_state_object_type_counts_on_insert()
@@ -92,16 +88,18 @@ $$ LANGUAGE plpgsql;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
--- Moves every committed log entry into the counters and returns how many
--- entries it moved. One statement deletes the entries it sees and adds their
--- sums to the counters, so a reader sees either both or neither. A writer's
+-- Moves at most max_entries of the oldest committed log entries into the
+-- counters and returns how many entries it moved, so a call takes a bounded
+-- time however long the log is. One statement deletes the entries it takes
+-- and adds their sums to the counters, so a reader sees either both or
+-- neither. A writer's
 -- uncommitted entries are invisible to it, and a writer never touches the
 -- rows it deletes, so neither waits for the other. Only a fold or a rebuild
 -- locks counter cells. A fold that finds another fold or a rebuild running
 -- returns 0 at once: the next tick folds what it left. A decrement of a
 -- missing cell creates it with a negative count; a cell goes missing only
 -- through drift outside these functions, which a rebuild repairs.
-CREATE OR REPLACE FUNCTION fold_ingestion_log_state_object_type_counts_log()
+CREATE OR REPLACE FUNCTION fold_ingestion_log_state_object_type_counts_log(max_entries INT)
 RETURNS BIGINT AS $$
 DECLARE
     folded BIGINT;
@@ -118,6 +116,12 @@ BEGIN
 
     WITH taken AS (
         DELETE FROM ingestion_log_state_object_type_counts_log
+        WHERE id IN (
+            SELECT id
+            FROM ingestion_log_state_object_type_counts_log
+            ORDER BY id
+            LIMIT max_entries
+        )
         RETURNING state, object_type, delta
     ), sums AS (
         SELECT state, object_type, SUM(delta) AS delta, COUNT(*) AS entries
@@ -175,6 +179,11 @@ END;
 $$ LANGUAGE plpgsql;
 -- +goose StatementEnd
 
+-- A log left behind by an earlier Down holds entries that its recount
+-- already counted and entries of writers that straddled it, which it missed;
+-- only a recount tells them apart, and it also empties the log.
+SELECT rebuild_ingestion_log_state_object_type_counts();
+
 -- +goose Down
 
 -- The synchronous bodies of the migrations 20260528000001 (insert,
@@ -184,8 +193,8 @@ $$ LANGUAGE plpgsql;
 -- The log table stays. A writer whose trigger started with the log body
 -- before this Down commits inserts into the log after it, and would fail if
 -- the table were gone. The counters miss that writer's change until the next
--- rebuild recounts them; its log entry stays behind, and the rebuild after a
--- later Up empties it.
+-- rebuild recounts them, at the latest the rebuild that ends a later Up; its
+-- log entry stays behind until then.
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION ingestion_log_state_object_type_counts_on_insert()
@@ -279,5 +288,5 @@ END;
 $$ LANGUAGE plpgsql;
 -- +goose StatementEnd
 
-DROP FUNCTION IF EXISTS fold_ingestion_log_state_object_type_counts_log();
+DROP FUNCTION IF EXISTS fold_ingestion_log_state_object_type_counts_log(INT);
 SELECT rebuild_ingestion_log_state_object_type_counts();
