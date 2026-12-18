@@ -382,6 +382,36 @@ NetBox keeps `Access-1` with the Austin serial; the Sao Paulo serials are not in
 ![access-1](./evidence/screenshots/run5-meraki-transformed-device-access-1.png)
 ![active deviations](./evidence/screenshots/run5-meraki-transformed-active-deviations.png)
 
+## More use cases: one script per scenario
+
+Three more scripts, one per user scenario, under [`scenarios/`](scenarios/). The Go tests in
+`diode-server/reconciler/scenario_examples_test.go` run each through the ingestion processor. The
+stack mounts this whole folder at `/etc/diode/transform/`, so `RECONCILER_TRANSFORM_FILE` picks the
+script.
+
+| Script | Replaces | e2e result (baseline run vs transformed run) |
+|---|---|---|
+| [`panorama-matching-id.blobl`](scenarios/panorama-matching-id.blobl) | deleting duplicates and writing `nbl_matching_id` onto existing devices with an API script (INT-710) | devices first made by NetBox Discovery: 4 devices (duplicates) vs 2, tenant kept, interfaces on the originals |
+| [`mist-store-site-names.blobl`](scenarios/mist-store-site-names.blobl) | a script that writes Mist site ids into sites another system created | sites created through the SDK with other names: Mist's copies vs none, Mist devices on the existing sites |
+| [`catalyst-center-area-path.blobl`](scenarios/catalyst-center-area-path.blobl) | `CCC_SITE_NAME_FROM_AREA_PATH` (INT-675) | policy on vs policy off + script: NetBox identical, 3,269 listed rows |
+
+```
+$ go test ./reconciler/ -run 'TestPOC_(PanoramaMatching|MistStore|CatalystCenter)' -v
+--- PASS: TestPOC_PanoramaMatchingIDFromDiscovery (3 cases)
+--- PASS: TestPOC_MistStoreSitesToInventoryNames (5 cases)
+--- PASS: TestPOC_CatalystCenterAreaPathSiteNames (3 cases)
+```
+
+Bite checks: unscoping the Panorama rule fails "a Palo Alto device from another source is left
+alone"; a default country of `uk` fails two store-site cases; removing BLN7 from the Catalyst Center
+ID table fails the site-reference case.
+
+Findings added by these runs: bare references carry no area path (Catalyst Center needs a site-ID
+table, like the Kubernetes cluster gap); names built from a site name outside a site reference
+(`0001 WLANs`, `mist-site-0001`) keep the old name; and on a name match Diode writes the source's
+`nbl_matching_id` onto the existing object, so later runs match by id. Evidence and customer context
+for these runs are kept outside this repository.
+
 ## Findings
 
 1. **It works at the pipeline level.** One file, no integration change: Kubernetes device mode +
@@ -422,7 +452,7 @@ NetBox keeps `Access-1` with the Austin serial; the Sao Paulo serials are not in
 cd controller-integrations/e2e_tests
 SITE_FROM_HOSTNAME_REGEX='^pafw(?P<site>\d+)$' poetry run python run_e2e_tests.py \
   --integration nbl-paloalto-panorama --local-diode <diode> --local-diode-pro <diode-pro> --keep-on-exit
-RECONCILER_TRANSFORM_FILE=/etc/diode/transform.blobl poetry run python run_e2e_tests.py \
+RECONCILER_TRANSFORM_FILE=/etc/diode/transform/transform.blobl poetry run python run_e2e_tests.py \
   --integration nbl-paloalto-panorama --local-diode <diode> --local-diode-pro <diode-pro> --keep-on-exit
 # same for nbl-kubernetes and nbl-cisco-meraki
 ```

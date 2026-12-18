@@ -23,7 +23,7 @@ func scenarioScript(t *testing.T, name string) string {
 func TestPOC_PanoramaMatchingIDFromDiscovery(t *testing.T) {
 	script := scenarioScript(t, "panorama-matching-id.blobl")
 	const fw = `"name": "pafw1", "serial": "007954000918414", "status": "active",
-		"site": {"name": "Panorama"}, "tenant": {"name": "Cranberry"}, "role": {"name": "Firewall"},
+		"site": {"name": "Panorama"}, "tenant": {"name": "Acme"}, "role": {"name": "Firewall"},
 		"device_type": {"model": "PA-VM", "manufacturer": {"name": "Palo Alto Networks"}}`
 	runScriptExamples(t, script, []exampleCase{
 		{
@@ -47,13 +47,14 @@ func TestPOC_PanoramaMatchingIDFromDiscovery(t *testing.T) {
 	})
 }
 
-// Walmart: Titan names a store site by its number without leading zeros plus
-// a country (Titan "1.us" / "1234.ca"); Mist sends "0001" / "1234". The rule
-// renames every Mist site to the Titan name, so Mist data lands on the sites
-// Titan already made. Nested references carry no country, so the country comes
-// from a table keyed by the Mist site id (nbl_matching_id), default "us".
-func TestPOC_WalmartMistSitesToTitanNames(t *testing.T) {
-	script := scenarioScript(t, "walmart-titan-sites.blobl")
+// A customer's inventory system, feeding NetBox through the Diode SDK, names
+// a store site by its number without leading zeros plus a country ("1.us" /
+// "1234.ca"); Mist sends "0001" / "1234". The rule renames every Mist site to
+// the inventory name, so Mist data lands on the sites already in NetBox.
+// Nested references carry no country, so the country comes from a table keyed
+// by the Mist site id (nbl_matching_id), default "us".
+func TestPOC_MistStoreSitesToInventoryNames(t *testing.T) {
+	script := scenarioScript(t, "mist-store-site-names.blobl")
 	const producer = "worker-cli-nbl-juniper-mist"
 	const liveDemo = `"custom_fields": {"nbl_matching_id": {"text": "978c48e6-6ef6-11e6-8bbf-02e208b2d34f"}}`
 	const toronto = `"custom_fields": {"nbl_matching_id": {"text": "aa106a80-c1d8-46a2-b08f-a6aa029011a3"}}`
@@ -87,7 +88,7 @@ func TestPOC_WalmartMistSitesToTitanNames(t *testing.T) {
 		},
 		{
 			name:     "another producer's site keeps its name",
-			producer: "titan",
+			producer: "inventory",
 			in:       []string{`{"site": {"name": "0001", "slug": "0001"}}`},
 			want:     []string{`{"site": {"name": "0001", "slug": "0001"}}`},
 		},
