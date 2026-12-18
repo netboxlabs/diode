@@ -11,13 +11,25 @@ import (
 	"github.com/netboxlabs/diode/diode-server/reconciler/ops"
 )
 
-// FoldFunc moves the deviation counter log into the counters, all of it inside
-// Postgres, and returns how many log entries it moved.
-type FoldFunc func(context.Context) (int64, error)
+// FoldFunc moves at most maxEntries of the oldest deviation counter log
+// entries into the counters, in one transaction inside Postgres, and returns
+// how many entries it moved.
+type FoldFunc func(ctx context.Context, maxEntries int32) (int64, error)
 
-// RecordTickFunc records one fold: whether it succeeded, whether it took longer
-// than the tick interval, and how long it took.
+// RecordTickFunc records one tick's folding: whether it succeeded, whether it
+// took longer than the tick interval, and how long it took.
 type RecordTickFunc func(ctx context.Context, success, overran bool, seconds float64)
+
+const (
+	// foldBatchSize caps one fold, so that every fold ends in a bounded time
+	// (about 0.3 s for a full batch) and commits its progress, whatever the
+	// size of the log.
+	foldBatchSize = 100_000
+	// foldBatchTimeout ends a fold that hangs, on a connection that never
+	// answers; a full batch takes a fraction of it. The fold rolls back, and
+	// the next tick folds its entries again.
+	foldBatchTimeout = 30 * time.Second
+)
 
 // DeviationCounterTicker is the server component that folds the deviation
 // counter log on a ticker.
@@ -63,12 +75,13 @@ func (t *DeviationCounterTicker) Stop() error {
 	return nil
 }
 
-// RunDeviationCounterTicker calls fold every interval until ctx is done; a
-// zero interval means one second. A fold that fails or takes longer than
-// interval is logged as an error, and every fold is passed to record. A fold
-// still running after interval is reported once per interval while it runs,
-// as a warning and a failed tick. Folds never overlap: of the ticks that fall
-// due during a slow fold, one is kept and the rest dropped.
+// RunDeviationCounterTicker folds the counter log every interval until ctx is
+// done; a zero interval means one second. A tick folds batches of at most
+// foldBatchSize entries until one comes back short or the interval has
+// passed; each batch commits on its own. Every tick is passed to record once.
+// A tick that fails or takes longer than interval is logged as an error. Ticks
+// never overlap: of the ticks that fall due during a slow one, one is kept and
+// the rest dropped, so a backlog drains without pause.
 //
 // A tick whose fold reports ops.ErrNoCounterLog is skipped: the database has
 // not been migrated yet, and the triggers still update the counters
@@ -103,18 +116,11 @@ type foldLoop struct {
 	skipping bool
 }
 
-// tick folds once and reports the outcome. A fold that fails because ctx was
-// cancelled meanwhile is shutdown, not a failure, and is not reported.
+// tick folds the log and reports the outcome. A fold that fails because ctx
+// was cancelled meanwhile is shutdown, not a failure, and is not reported.
 func (l *foldLoop) tick(ctx context.Context) {
 	start := time.Now()
-	done, watched := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(watched)
-		l.watch(ctx, start, done)
-	}()
-	folded, err := l.fold(ctx)
-	close(done)
-	<-watched
+	folded, err := l.drain(ctx, start)
 	took := time.Since(start)
 	if err != nil && ctx.Err() != nil {
 		return
@@ -125,27 +131,25 @@ func (l *foldLoop) tick(ctx context.Context) {
 	l.report(ctx, folded, err, took)
 }
 
-// watch reports a fold that has run longer than the interval, once per
-// interval until done closes: a warning, and a failed tick. A fold that waits
-// on a lock has no deadline, and the other replicas' folds skip while it
-// holds the fold lock, so this is how a stuck fold shows.
-func (l *foldLoop) watch(ctx context.Context, start time.Time, done <-chan struct{}) {
-	t := time.NewTicker(l.interval)
-	defer t.Stop()
+// drain folds batches until one comes back short, one fails, or the interval
+// has passed since start. It checks the clock between batches, so a batch is
+// never cut short and its progress is kept.
+func (l *foldLoop) drain(ctx context.Context, start time.Time) (int64, error) {
+	var total int64
 	for {
-		select {
-		case <-done:
-			return
-		case <-t.C:
-			running := time.Since(start)
-			if running <= l.interval {
-				continue
-			}
-			l.logger.Warn("the deviation counter fold is still running after the tick interval",
-				"running", running, "interval", l.interval)
-			l.record(ctx, false, true, running.Seconds())
+		folded, err := l.foldBatch(ctx)
+		total += folded
+		if err != nil || folded < foldBatchSize || time.Since(start) >= l.interval {
+			return total, err
 		}
 	}
+}
+
+// foldBatch folds one batch within foldBatchTimeout.
+func (l *foldLoop) foldBatch(ctx context.Context) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, foldBatchTimeout)
+	defer cancel()
+	return l.fold(ctx, foldBatchSize)
 }
 
 // skipped reports whether the tick found no counter log, and logs when
@@ -165,13 +169,13 @@ func (l *foldLoop) skipped(err error) bool {
 	return false
 }
 
-// report records the fold and logs a failure or an overrun as an error.
+// report records the tick and logs a failure or an overrun as an error.
 func (l *foldLoop) report(ctx context.Context, folded int64, err error, took time.Duration) {
 	overran := took > l.interval
 	l.record(ctx, err == nil, overran, took.Seconds())
 	switch {
 	case err != nil:
-		l.logger.Error("failed to fold the deviation counter log", "error", err, "duration", took)
+		l.logger.Error("failed to fold the deviation counter log", "error", err, "duration", took, "folded", folded)
 	case overran:
 		l.logger.Error("folding the deviation counter log took longer than the tick interval",
 			"duration", took, "interval", l.interval, "folded", folded)

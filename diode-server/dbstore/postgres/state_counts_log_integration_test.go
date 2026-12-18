@@ -34,7 +34,7 @@ const (
 	logRowsQuery     = `SELECT COUNT(*) FROM ingestion_log_state_object_type_counts_log`
 	lockWaitersQuery = `SELECT COUNT(*) FROM pg_stat_activity
 		WHERE wait_event_type = 'Lock' AND datname = current_database()`
-	foldSQL    = `SELECT fold_ingestion_log_state_object_type_counts_log()`
+	foldSQL    = `SELECT fold_ingestion_log_state_object_type_counts_log(1000)`
 	rebuildSQL = `SELECT rebuild_ingestion_log_state_object_type_counts()`
 	waitLimit  = 10 * time.Second
 )
@@ -153,10 +153,17 @@ func (s *countsLogSuite) openIngest(externalID, objectType string) (commit func(
 	return func() { require.NoError(s.t, end()) }
 }
 
-// fold folds the counter log and returns how many entries it moved.
+// fold folds the counter log, up to the test's whole log, and returns how
+// many entries it moved.
 func (s *countsLogSuite) fold() int64 {
 	s.t.Helper()
-	folded, err := s.repo.FoldIngestionLogStateObjectTypeCountsLog(s.ctx)
+	return s.foldAtMost(1000)
+}
+
+// foldAtMost folds at most maxEntries log entries and returns how many it moved.
+func (s *countsLogSuite) foldAtMost(maxEntries int32) int64 {
+	s.t.Helper()
+	folded, err := s.repo.FoldIngestionLogStateObjectTypeCountsLog(s.ctx, maxEntries)
 	require.NoError(s.t, err)
 	return folded
 }
@@ -165,7 +172,7 @@ func (s *countsLogSuite) fold() int64 {
 func (s *countsLogSuite) requireFoldSkips() {
 	s.t.Helper()
 	s.requireNoWait(func() error {
-		folded, err := s.repo.FoldIngestionLogStateObjectTypeCountsLog(s.ctx)
+		folded, err := s.repo.FoldIngestionLogStateObjectTypeCountsLog(s.ctx, 1000)
 		if err == nil && folded != 0 {
 			s.t.Errorf("folded %d entries while the log was held", folded)
 		}
@@ -308,6 +315,22 @@ func TestStateCountsLog(t *testing.T) {
 		require.Zero(t, s.fold())
 	})
 
+	t.Run("a fold moves at most the given number of the oldest log entries", func(t *testing.T) {
+		s := newCountsLogSuite(t, pool)
+		for _, externalID := range []string{"a", "b", "c"} {
+			s.createLog(externalID, "dcim.site", reconcilerpb.State_QUEUED)
+		}
+		newest := s.count(`SELECT MAX(id) FROM ingestion_log_state_object_type_counts_log`)
+
+		require.EqualValues(t, 2, s.foldAtMost(2))
+		require.Equal(t, newest, s.count(`SELECT MIN(id) FROM ingestion_log_state_object_type_counts_log`))
+		require.Equal(t, 1, s.count(logRowsQuery))
+		require.Equal(t, []countCell{{State: int32(reconcilerpb.State_QUEUED), ObjectType: "dcim.site", N: 2}}, s.cells(countsQuery))
+
+		require.EqualValues(t, 1, s.foldAtMost(2))
+		s.requireCountersMatchRecount()
+	})
+
 	// The ingest transaction creates a fresh ingestion log, then marks the
 	// prior one a duplicate. The auto-apply claim takes that prior log first
 	// and moves it to APPLYING. Neither may take a row the other can hold, or
@@ -341,7 +364,7 @@ func TestStateCountsLog(t *testing.T) {
 		s.createLog("committed", "dcim.site", reconcilerpb.State_QUEUED)
 		commitIngest := s.openIngest("open", "dcim.site")
 
-		s.requireNoWait(func() error { _, err := s.repo.FoldIngestionLogStateObjectTypeCountsLog(s.ctx); return err })
+		s.requireNoWait(func() error { _, err := s.repo.FoldIngestionLogStateObjectTypeCountsLog(s.ctx, 1000); return err })
 		require.Equal(t, []countCell{{State: 1, ObjectType: "dcim.site", N: 1}}, s.cells(countsQuery))
 
 		// A fold that has not committed yet holds its log rows and counter
@@ -438,12 +461,12 @@ func TestStateCountsLog(t *testing.T) {
 
 	t.Run("a fold in a database without the counter log reports it", func(t *testing.T) {
 		s := newCountsLogSuite(t, pool)
-		s.exec(`ALTER FUNCTION fold_ingestion_log_state_object_type_counts_log() RENAME TO fold_hidden`)
+		s.exec(`ALTER FUNCTION fold_ingestion_log_state_object_type_counts_log(INT) RENAME TO fold_hidden`)
 		t.Cleanup(func() {
-			s.exec(`ALTER FUNCTION fold_hidden() RENAME TO fold_ingestion_log_state_object_type_counts_log`)
+			s.exec(`ALTER FUNCTION fold_hidden(INT) RENAME TO fold_ingestion_log_state_object_type_counts_log`)
 		})
 
-		folded, err := s.repo.FoldIngestionLogStateObjectTypeCountsLog(s.ctx)
+		folded, err := s.repo.FoldIngestionLogStateObjectTypeCountsLog(s.ctx, 1000)
 		require.ErrorIs(t, err, ops.ErrNoCounterLog)
 		require.Zero(t, folded)
 	})
@@ -453,9 +476,9 @@ func TestStateCountsLog(t *testing.T) {
 	t.Run("a fold the database role may not run reports that error", func(t *testing.T) {
 		s := newCountsLogSuite(t, pool)
 		s.exec(`CREATE ROLE no_fold LOGIN PASSWORD 'no_fold'`)
-		s.exec(`REVOKE EXECUTE ON FUNCTION fold_ingestion_log_state_object_type_counts_log() FROM PUBLIC`)
+		s.exec(`REVOKE EXECUTE ON FUNCTION fold_ingestion_log_state_object_type_counts_log(INT) FROM PUBLIC`)
 		t.Cleanup(func() {
-			s.exec(`GRANT EXECUTE ON FUNCTION fold_ingestion_log_state_object_type_counts_log() TO PUBLIC`)
+			s.exec(`GRANT EXECUTE ON FUNCTION fold_ingestion_log_state_object_type_counts_log(INT) TO PUBLIC`)
 			s.exec(`DROP ROLE no_fold`)
 		})
 		cfg, err := pgxpool.ParseConfig(pool.Config().ConnString())
@@ -465,7 +488,7 @@ func TestStateCountsLog(t *testing.T) {
 		require.NoError(t, err)
 		defer noFoldPool.Close()
 
-		_, err = postgres.NewRepository(noFoldPool).FoldIngestionLogStateObjectTypeCountsLog(s.ctx)
+		_, err = postgres.NewRepository(noFoldPool).FoldIngestionLogStateObjectTypeCountsLog(s.ctx, 1000)
 		require.NotErrorIs(t, err, ops.ErrNoCounterLog)
 		var pgErr *pgconn.PgError
 		require.ErrorAs(t, err, &pgErr)
@@ -476,15 +499,15 @@ func TestStateCountsLog(t *testing.T) {
 	// fails on another missing function is a failure to report.
 	t.Run("a fold that fails on another missing function reports that error", func(t *testing.T) {
 		s := newCountsLogSuite(t, pool)
-		s.exec(`ALTER FUNCTION fold_ingestion_log_state_object_type_counts_log() RENAME TO fold_kept`)
-		s.exec(`CREATE FUNCTION fold_ingestion_log_state_object_type_counts_log()
+		s.exec(`ALTER FUNCTION fold_ingestion_log_state_object_type_counts_log(INT) RENAME TO fold_kept`)
+		s.exec(`CREATE FUNCTION fold_ingestion_log_state_object_type_counts_log(max_entries INT)
 			RETURNS BIGINT AS $$ BEGIN RETURN missing_helper(); END; $$ LANGUAGE plpgsql`)
 		t.Cleanup(func() {
-			s.exec(`DROP FUNCTION fold_ingestion_log_state_object_type_counts_log()`)
-			s.exec(`ALTER FUNCTION fold_kept() RENAME TO fold_ingestion_log_state_object_type_counts_log`)
+			s.exec(`DROP FUNCTION fold_ingestion_log_state_object_type_counts_log(INT)`)
+			s.exec(`ALTER FUNCTION fold_kept(INT) RENAME TO fold_ingestion_log_state_object_type_counts_log`)
 		})
 
-		_, err := s.repo.FoldIngestionLogStateObjectTypeCountsLog(s.ctx)
+		_, err := s.repo.FoldIngestionLogStateObjectTypeCountsLog(s.ctx, 1000)
 		require.Error(t, err)
 		require.NotErrorIs(t, err, ops.ErrNoCounterLog)
 		require.ErrorContains(t, err, "missing_helper")
@@ -492,8 +515,9 @@ func TestStateCountsLog(t *testing.T) {
 
 	// A writer whose trigger started with the log body before the migration's
 	// Down commits inserts into the log after it, so the Down leaves the log
-	// table in place for it, and the next Up empties what it left.
-	t.Run("a writer during the migration's Down does not fail", func(t *testing.T) {
+	// table in place for it. A writer that commits after the Down's recount
+	// is missing from the counters until the next Up recounts them.
+	t.Run("a writer during the migration's Down does not fail, and the next Up counts it", func(t *testing.T) {
 		s := newCountsLogSuite(t, pool)
 		s.insertRow(s.pool, "before", "dcim.site", 1)
 		s.fold()
@@ -505,6 +529,7 @@ func TestStateCountsLog(t *testing.T) {
 			_ = db.Close()
 		})
 
+		straddler := s.openIngest("straddler", "dcim.site")
 		// The Down's rebuild waits for this lock, so the Down stops after it
 		// replaced the trigger functions and before it commits.
 		holdRebuild := s.open()
@@ -519,13 +544,11 @@ func TestStateCountsLog(t *testing.T) {
 		})
 		require.NoError(t, holdRebuild.Commit(s.ctx))
 		require.NoError(t, down())
-		s.requireCountersMatchRecount()
+		straddler()
+		require.NotEqual(t, s.cells(recountQuery), s.cells(countsQuery), "the Down's recount counted the straddling writer")
 
-		// The writer's entry stays in the log; Up again must not count it twice.
-		require.Equal(t, 1, s.count(logRowsQuery))
 		require.NoError(t, goose.Up(db, "migrations"))
 		require.Zero(t, s.count(logRowsQuery))
-		s.fold()
 		s.requireCountersMatchRecount()
 	})
 }

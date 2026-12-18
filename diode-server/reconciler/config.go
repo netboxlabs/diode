@@ -46,7 +46,7 @@ type Config struct {
 
 	// DeviationCounterTickInterval is how often the reconciler folds the
 	// deviation counter log into the counters, so they lag by about this much.
-	// A fold that takes longer is logged as an error. The reconciler does not
+	// A tick whose folding takes longer is logged as an error. The reconciler does not
 	// start with a value that is not positive.
 	DeviationCounterTickInterval time.Duration `envconfig:"DEVIATION_COUNTER_TICK_INTERVAL" default:"1s"`
 

@@ -187,6 +187,7 @@ SET state = 1
 WHERE state = 8;
 
 -- name: FoldIngestionLogStateObjectTypeCountsLog :one
--- Moves the committed deviation counter log entries into the counters and
--- returns how many it moved; 0 while another fold or a rebuild runs.
-SELECT fold_ingestion_log_state_object_type_counts_log()::bigint AS folded;
+-- Moves at most max_entries of the oldest committed deviation counter log
+-- entries into the counters and returns how many it moved; 0 while another
+-- fold or a rebuild runs.
+SELECT fold_ingestion_log_state_object_type_counts_log(sqlc.arg(max_entries)::int)::bigint AS folded;

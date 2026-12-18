@@ -52,7 +52,7 @@ func runTicker(t *testing.T, interval time.Duration, results []foldResult) (stri
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		RunDeviationCounterTicker(ctx, logger, interval, func(context.Context) (int64, error) {
+		RunDeviationCounterTicker(ctx, logger, interval, func(context.Context, int32) (int64, error) {
 			r := results[calls]
 			calls++
 			time.Sleep(r.sleep)
@@ -82,7 +82,7 @@ func TestRunDeviationCounterTicker(t *testing.T) {
 			metrics := &fakeTickMetrics{}
 			folds := 0
 
-			RunDeviationCounterTicker(ctx, slog.New(slog.DiscardHandler), interval, func(ctx context.Context) (int64, error) {
+			RunDeviationCounterTicker(ctx, slog.New(slog.DiscardHandler), interval, func(ctx context.Context, _ int32) (int64, error) {
 				require.NoError(t, ctx.Err(), "folded after the ticker stopped")
 				folds++
 				return 1, nil
@@ -102,7 +102,7 @@ func TestRunDeviationCounterTicker(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*interval)
 				folds := 0
 
-				RunDeviationCounterTicker(ctx, slog.New(slog.DiscardHandler), interval, func(ctx context.Context) (int64, error) {
+				RunDeviationCounterTicker(ctx, slog.New(slog.DiscardHandler), interval, func(ctx context.Context, _ int32) (int64, error) {
 					require.NoError(t, ctx.Err(), "folded after the ticker stopped")
 					folds++
 					time.Sleep(2 * interval)
@@ -144,7 +144,7 @@ func TestRunDeviationCounterTicker(t *testing.T) {
 				var logs bytes.Buffer
 				metrics := &fakeTickMetrics{}
 
-				RunDeviationCounterTicker(ctx, slog.New(slog.NewTextHandler(&logs, nil)), interval, func(context.Context) (int64, error) {
+				RunDeviationCounterTicker(ctx, slog.New(slog.NewTextHandler(&logs, nil)), interval, func(context.Context, int32) (int64, error) {
 					time.Sleep(tc.took)
 					cancel()
 					return 1, nil
@@ -156,28 +156,86 @@ func TestRunDeviationCounterTicker(t *testing.T) {
 		})
 	}
 
-	// A fold of 3.5 intervals has run longer than the interval at 2 and 3
-	// intervals, so it is reported twice while it runs, then once when done.
-	t.Run("a fold that outlasts the interval is reported while it runs and when it ends", func(t *testing.T) {
+	t.Run("a backlog is folded in batches until one comes back short, and the tick is recorded once", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			var logs bytes.Buffer
 			metrics := &fakeTickMetrics{}
+			batches := []int64{foldBatchSize, foldBatchSize, 7}
+			calls := 0
 
-			RunDeviationCounterTicker(ctx, slog.New(slog.NewTextHandler(&logs, nil)), interval, func(context.Context) (int64, error) {
-				time.Sleep(3*interval + interval/2)
-				cancel()
-				return 1, nil
+			logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			RunDeviationCounterTicker(ctx, logger, interval, func(_ context.Context, maxEntries int32) (int64, error) {
+				require.Equal(t, int32(foldBatchSize), maxEntries)
+				folded := batches[calls]
+				calls++
+				if calls == len(batches) {
+					cancel()
+				}
+				return folded, nil
 			}, metrics.record)
 
-			require.Equal(t, []tickRecord{
-				{success: false, overran: true, seconds: (2 * interval).Seconds()},
-				{success: false, overran: true, seconds: (3 * interval).Seconds()},
-				{success: true, overran: true, seconds: (3*interval + interval/2).Seconds()},
-			}, metrics.records)
-			require.Equal(t, 2, strings.Count(logs.String(), "still running after the tick interval"))
-			require.Equal(t, 1, strings.Count(logs.String(), "took longer than the tick interval"))
+			require.Equal(t, len(batches), calls)
+			require.Equal(t, []tickRecord{{success: true}}, metrics.records)
+			require.Contains(t, logs.String(), "folded=200007")
+		})
+	})
+
+	// Full batches of 0.6 intervals each: the second ends 1.2 intervals into
+	// the tick, so the tick stops there although the log is not empty yet.
+	t.Run("a tick stops between batches once the interval has passed", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var logs bytes.Buffer
+			metrics := &fakeTickMetrics{}
+			calls := 0
+
+			RunDeviationCounterTicker(ctx, slog.New(slog.NewTextHandler(&logs, nil)), interval, func(context.Context, int32) (int64, error) {
+				calls++
+				require.LessOrEqual(t, calls, 2, "folded a batch after the interval had passed")
+				time.Sleep(interval * 6 / 10)
+				if calls == 2 {
+					cancel()
+				}
+				return foldBatchSize, nil
+			}, metrics.record)
+
+			require.Equal(t, 2, calls)
+			require.Equal(t, []tickRecord{{success: true, overran: true, seconds: (interval * 12 / 10).Seconds()}}, metrics.records)
+			require.Contains(t, logs.String(), "took longer than the tick interval")
+		})
+	})
+
+	// The second batch hangs until its deadline, and the third, on the tick
+	// kept meanwhile, stops the ticker.
+	t.Run("a batch that hangs is cancelled at its deadline and the tick is recorded once as failed", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var logs bytes.Buffer
+			metrics := &fakeTickMetrics{}
+			calls := 0
+
+			RunDeviationCounterTicker(ctx, slog.New(slog.NewTextHandler(&logs, nil)), interval, func(batchCtx context.Context, _ int32) (int64, error) {
+				calls++
+				switch calls {
+				case 1:
+					return foldBatchSize, nil
+				case 2:
+					<-batchCtx.Done()
+					return 0, batchCtx.Err()
+				default:
+					cancel()
+					return 0, context.Canceled
+				}
+			}, metrics.record)
+
+			require.Equal(t, 3, calls)
+			require.Equal(t, []tickRecord{{success: false, overran: true, seconds: foldBatchTimeout.Seconds()}}, metrics.records)
+			require.Contains(t, logs.String(), "failed to fold the deviation counter log")
+			require.Contains(t, logs.String(), "folded=100000")
 		})
 	})
 
@@ -187,7 +245,7 @@ func TestRunDeviationCounterTicker(t *testing.T) {
 			defer cancel()
 			folds := 0
 
-			RunDeviationCounterTicker(ctx, slog.New(slog.DiscardHandler), 0, func(context.Context) (int64, error) {
+			RunDeviationCounterTicker(ctx, slog.New(slog.DiscardHandler), 0, func(context.Context, int32) (int64, error) {
 				folds++
 				return 1, nil
 			}, (&fakeTickMetrics{}).record)
@@ -232,7 +290,7 @@ func TestRunDeviationCounterTicker(t *testing.T) {
 
 func TestDeviationCounterTicker(t *testing.T) {
 	const interval = 20 * time.Millisecond
-	fold := func(context.Context) (int64, error) { return 1, nil }
+	fold := func(context.Context, int32) (int64, error) { return 1, nil }
 
 	t.Run("it is named after the reconciler", func(t *testing.T) {
 		ticker := NewDeviationCounterTicker(slog.New(slog.DiscardHandler), interval, fold, (&fakeTickMetrics{}).record)
