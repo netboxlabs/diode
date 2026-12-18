@@ -93,3 +93,46 @@ func TestPOC_WalmartMistSitesToTitanNames(t *testing.T) {
 		},
 	})
 }
+
+// INT-675 (#757): CCC_SITE_NAME_FROM_AREA_PATH names a building site after its
+// area path, so buildings of one name in different areas stay apart. Without
+// it the integration names the site after the building, but still nests the
+// areas as the site's region chain. The rule rebuilds the path from that
+// chain; site references that carry no region get it from a table keyed by
+// the Catalyst Center site ID. Inputs and expected values are the package's
+// own output for live capture 3, with the option off and on.
+func TestPOC_CatalystCenterAreaPathSiteNames(t *testing.T) {
+	script := scenarioScript(t, "catalyst-center-area-path.blobl")
+	const producer = "worker-cli-nbl-cisco-catalyst-center"
+	const tags = `[{"name": "catalyst-center"}, {"name": "catalyst-center-https://sandboxdnac.cisco.com"}, {"name": "cisco"}, {"name": "discovered"}]`
+	const bln2CF = `"custom_fields": {"catalyst_id": {"text": "ca32be85-f841-4740-82a5-3e394ae04847"}, "nbl_matching_id": {"text": "ca32be85-f841-4740-82a5-3e394ae04847"}}`
+	const bln2Rest = `"latitude": 52.504674, "longitude": 13.329777, "physical_address": "Kurfürstendamm 22, 10719 Berlin, Germany",
+		"region": {"name": "Berlin", "parent": {"name": "Germany", "slug": "germany", "tags": ` + tags + `}, "slug": "berlin", "tags": ` + tags + `}, "tags": ` + tags
+	const bln7CF = `"custom_fields": {"catalyst_id": {"text": "5a4ef736-6963-4fb5-9544-5d367527066b"}, "nbl_matching_id": {"text": "5a4ef736-6963-4fb5-9544-5d367527066b"}}`
+	iface := func(site string) string {
+		return `{"interface": {"device": {"device_type": {"manufacturer": {"name": "Cisco"}, "model": "C6880-X-LE"}, "name": "berlab6880-3.berlab.de",
+			"role": {"name": "Distribution"}, "serial": "SAL1909A6E7", "site": {` + bln7CF + `, ` + site + `}},
+			"duplex": "auto", "enabled": false, "mtu": "1500", "name": "TenGigabitEthernet5/10", "primary_mac_address": {"mac_address": "F4:4E:05:15:66:80"},
+			"speed": "10000000", "tags": ` + tags + `, "type": "10gbase-t"}}`
+	}
+	runScriptExamples(t, script, []exampleCase{
+		{
+			name:     "a building site is named after its region chain",
+			producer: producer,
+			in:       []string{`{"site": {` + bln2CF + `, "name": "BLN2", "slug": "bln2", ` + bln2Rest + `}}`},
+			want:     []string{`{"site": {` + bln2CF + `, "name": "Germany/Berlin/BLN2", "slug": "germany-berlin-bln2", ` + bln2Rest + `}}`},
+		},
+		{
+			name:     "a site reference with no region is named from the site-ID table",
+			producer: producer,
+			in:       []string{iface(`"name": "BLN7", "slug": "bln7"`)},
+			want:     []string{iface(`"name": "Germany/Berlin/BLN7", "slug": "germany-berlin-bln7"`)},
+		},
+		{
+			name:     "another producer's site keeps its name",
+			producer: "worker-cli-nbl-cisco-meraki",
+			in:       []string{`{"site": {` + bln2CF + `, "name": "BLN2", "slug": "bln2", ` + bln2Rest + `}}`},
+			want:     []string{`{"site": {` + bln2CF + `, "name": "BLN2", "slug": "bln2", ` + bln2Rest + `}}`},
+		},
+	})
+}

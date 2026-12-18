@@ -1,0 +1,58 @@
+# --- Cisco Catalyst Center: CCC_SITE_NAME_FROM_AREA_PATH ---------------------
+#
+# With the policy each building site is named after its area path,
+# "Area/Area/Building", and slugged from it with "/" read as a space. Without it
+# the integration names the site after the building only, but nests the area
+# chain as the Site's region -> parent -> parent ... (CCC_REGIONS_FROM_AREAS,
+# on by default). That chain is on every full Site: the Site entity, a
+# Location's site, a Device's site and location.site, a virtual chassis
+# master's site. The minimal site refs (interface/IP/MAC device.site,
+# prefix.scope_site) carry only name, slug and the site ID in nbl_matching_id,
+# so they are renamed from a table keyed by that ID.
+
+# "A/B/C" from region C whose parent is B whose parent is A.
+map ccc_area_path {
+  root = if this.parent.type() == "object" {
+    this.parent.apply("ccc_area_path") + "/" + this.name
+  } else {
+    this.name
+  }
+}
+
+# Site ID -> area-path name, for refs that carry no region.
+map ccc_path_by_site_id {
+  root = {
+    "ca32be85-f841-4740-82a5-3e394ae04847": "Germany/Berlin/BLN2",
+    "5a4ef736-6963-4fb5-9544-5d367527066b": "Germany/Berlin/BLN7",
+  }.get(this)
+}
+
+map ccc_site {
+  let name = if this.region.type() == "object" {
+    this.region.apply("ccc_area_path") + "/" + this.name
+  } else {
+    this.custom_fields.nbl_matching_id.text.or("").apply("ccc_path_by_site_id").or(this.name)
+  }
+  root = this
+  root.name = $name
+  root.slug = if $name != this.name {
+    $name.replace_all("/", " ").lowercase().replace_all(" ", "-").re_replace_all("[^a-z0-9-]", "").re_replace_all("-+", "-").trim("-")
+  } else {
+    this.slug
+  }
+}
+
+# Walks every object of an entity and renames each site it finds.
+map ccc_sites {
+  root = match {
+    this.type() == "object" => this.map_each(kv -> if ["site", "scope_site"].contains(kv.key) && kv.value.name.type() == "string" {
+      kv.value.apply("ccc_site")
+    } else {
+      kv.value.apply("ccc_sites")
+    })
+    this.type() == "array" => this.map_each(v -> v.apply("ccc_sites"))
+    _ => this
+  }
+}
+
+root = if @producer_app_name.or("").contains("cisco-catalyst-center") { this.apply("ccc_sites") } else { this }
