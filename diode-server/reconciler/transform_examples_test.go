@@ -43,7 +43,12 @@ type exampleCase struct {
 
 func runExamples(t *testing.T, cases []exampleCase) {
 	t.Helper()
-	script := pocScriptSource(t)
+	runScriptExamples(t, pocScriptSource(t), cases)
+}
+
+// runScriptExamples runs each case's entities through script.
+func runScriptExamples(t *testing.T, script string, cases []exampleCase) {
+	t.Helper()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ingestThrough(t, script, request(tc.producer, entities(t, tc.in...)...))
