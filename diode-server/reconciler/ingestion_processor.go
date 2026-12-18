@@ -76,7 +76,7 @@ type IngestionProcessor struct {
 	graphService       *graph.Service   // nil when ENABLE_GRAPH_DB is false
 	graphPruneInterval time.Duration    // 0 means graphHistoryPruneInterval
 	deviceConfigs      DeviceConfigSink // nil drops device configs at intake
-	transform          *transformer     // nil when no transform script is configured
+	transformer        EntityTransformer // nil leaves entities as ingested
 }
 
 // IngestionProcessorOps represents the basic operations that the ingestion processor performs
@@ -110,6 +110,21 @@ func WithDeviceConfigSink(sink DeviceConfigSink) ProcessorOption {
 	}
 }
 
+// EntityTransformer rewrites the entities of an ingest request after it is read
+// from the stream and before its ingestion logs are created, so the dedup
+// hash, matching and diffing all see the rewritten entities.
+type EntityTransformer interface {
+	Transform(ctx context.Context, req *diodepb.IngestRequest)
+}
+
+// WithEntityTransformer runs t on every ingest request. Without it, entities
+// are reconciled as ingested.
+func WithEntityTransformer(t EntityTransformer) ProcessorOption {
+	return func(p *IngestionProcessor) {
+		p.transformer = t
+	}
+}
+
 // NewIngestionProcessor creates a new ingestion processor
 func NewIngestionProcessor(_ context.Context, logger *slog.Logger, cfg Config, redisClient, redisStreamClient RedisClient, redisStreamID string, redisConsumerGroup string, ops IngestionProcessorOps, metrics Metrics, opts ...ProcessorOption) (*IngestionProcessor, error) {
 	hostname, err := os.Hostname()
@@ -132,11 +147,6 @@ func NewIngestionProcessor(_ context.Context, logger *slog.Logger, cfg Config, r
 	// Apply functional options
 	for _, opt := range opts {
 		opt(component)
-	}
-
-	component.transform, err = newTransformer(cfg.TransformFile, logger)
-	if err != nil {
-		return nil, err
 	}
 
 	return component, nil
@@ -295,7 +305,9 @@ func (p *IngestionProcessor) handleStreamMessage(ctx context.Context, msg redis.
 	// credentials and are removed only in CreateIngestionLogs.
 	p.logger.Debug("handling ingest request", "request_id", ingestReq.GetId(), "entities", len(ingestReq.GetEntities()))
 
-	p.transform.apply(ingestReq)
+	if p.transformer != nil {
+		p.transformer.Transform(ctx, ingestReq)
+	}
 
 	createIngestionLogsErrs := p.CreateIngestionLogs(ctx, ingestReq, ingestionTs)
 	if len(createIngestionLogsErrs) > 0 {
