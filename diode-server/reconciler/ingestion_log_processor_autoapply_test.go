@@ -163,3 +163,69 @@ func TestIngestionLogProcessor_AutoApplyPolicyNoMatch_DoesNotApply(t *testing.T)
 
 	mockOps.AssertNotCalled(t, "BulkPlanApply")
 }
+
+func TestIngestionLogProcessorAutoApplySkipsEmptyChangeSet(t *testing.T) {
+	repo := mocks.NewRepository(t)
+	mockOps := mocks.NewIngestionProcessorOps(t)
+	mockOps.On("HasBranchLoaded").Return(true).Maybe()
+	mockMetrics := mocks.NewMetrics(t)
+
+	log := newAutoApplyTestLog()
+	batch := []ops.QueuedIngestionLog{{
+		ID:                42,
+		RequeuedFromState: reconcilerpb.State_APPLIED,
+		IngestionLog:      log,
+	}}
+	emptyCS := &changeset.ChangeSet{}
+
+	repo.On("ClaimQueuedIngestionLogs", mock.Anything, int32(100)).
+		Return(batch, nil).Once()
+	repo.On("ClaimQueuedIngestionLogs", mock.Anything, int32(100)).
+		Return([]ops.QueuedIngestionLog{}, nil).Maybe()
+
+	mockOps.On("DefaultBranch", mock.Anything).Return(nil, nil).Maybe()
+	mockOps.On("BulkPlan", mock.Anything, batch, "").Return([]ops.BulkGenerateChangeSetResult{
+		{IngestionLogID: 42, ChangeSetID: int32Ptr(10), ChangeSet: emptyCS},
+	}).Once()
+
+	planned := make(chan struct{})
+	mockMetrics.On("RecordChangeSetCreate", mock.Anything, true, int64(0)).Once().
+		Run(func(_ mock.Arguments) { close(planned) })
+
+	policyCalled := false
+	policy := reconciler.AutoApplyPolicy(func(_ *reconcilerpb.IngestionLog, _ *changeset.ChangeSet) bool {
+		policyCalled = true
+		return true
+	})
+
+	p := reconciler.NewIngestionLogProcessor(
+		newAutoApplyTestLogger(),
+		reconciler.Config{},
+		repo,
+		mockOps,
+		mockMetrics,
+		nil,
+		reconciler.WithAutoApplyPolicy(policy),
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- p.Start(ctx) }()
+
+	select {
+	case <-planned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("create metric was never recorded")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("processor did not exit")
+	}
+
+	require.False(t, policyCalled, "autoApplyPolicy must not run on zero-change results")
+	mockOps.AssertNotCalled(t, "BulkPlanApply")
+}

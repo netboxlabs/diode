@@ -336,6 +336,7 @@ func (p *IngestionLogProcessor) processBatch(ctx context.Context, batch []ops.Qu
 		}
 
 		if p.autoApplyPolicy != nil && result.ChangeSet != nil &&
+			len(result.ChangeSet.Changes) > 0 &&
 			p.autoApplyPolicy(item.IngestionLog, result.ChangeSet) {
 			// Re-drive the log the change set was persisted on: for a drift
 			// re-check that is the freshly spawned deviation, not the restored
