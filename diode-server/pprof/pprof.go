@@ -5,9 +5,19 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	_ "net/http/pprof" // Register pprof handlers
+	"net/http/pprof"
 	"time"
 )
+
+func newPprofMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	return mux
+}
 
 // Listen starts an HTTP server for pprof profiling endpoints on the specified address.
 // It gracefully shuts down when the provided context is canceled.
@@ -26,14 +36,9 @@ func Listen(ctx context.Context, logger *slog.Logger, addr string) {
 		return
 	}
 
-	mux := http.NewServeMux()
-	// The pprof handlers are automatically registered at /debug/pprof/ when we import _ "net/http/pprof"
-	// We use DefaultServeMux which has the pprof handlers registered
-	mux.Handle("/debug/", http.DefaultServeMux)
-
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           http.DefaultServeMux,
+		Handler:           newPprofMux(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
