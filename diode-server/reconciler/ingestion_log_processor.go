@@ -335,7 +335,11 @@ func (p *IngestionLogProcessor) processBatch(ctx context.Context, batch []ops.Qu
 			p.metrics.RecordChangeSetCreate(metricsCtx, true, int64(len(result.ChangeSet.Changes)))
 		}
 
+		// Zero-change results are already settled by BulkPlan (NO_CHANGES, or
+		// the restored prior state for a drift re-check); re-driving them
+		// through BulkPlanApply would overwrite that state.
 		if p.autoApplyPolicy != nil && result.ChangeSet != nil &&
+			len(result.ChangeSet.Changes) > 0 &&
 			p.autoApplyPolicy(item.IngestionLog, result.ChangeSet) {
 			// Re-drive the log the change set was persisted on: for a drift
 			// re-check that is the freshly spawned deviation, not the restored
