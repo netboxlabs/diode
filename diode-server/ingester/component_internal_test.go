@@ -488,3 +488,35 @@ func TestIsRedisOOMErr(t *testing.T) {
 		})
 	}
 }
+
+// TestIngest_MarshalErrorBecomesInvalidArgument verifies that a request that
+// cannot be encoded is rejected and never written to the stream. gRPC
+// decoding rejects invalid UTF-8 before Ingest runs, so this is defensive.
+func TestIngest_MarshalErrorBecomesInvalidArgument(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	r := miniredis.RunT(t)
+	defer r.Close()
+
+	client := redis.NewClient(&redis.Options{Addr: r.Addr()})
+	defer func() { _ = client.Close() }()
+
+	c := &Component{
+		config:            Config{},
+		logger:            logger,
+		hostname:          "test-host",
+		metrics:           &recordingMetrics{},
+		streamRouter:      &DefaultStreamRouter{},
+		redisStreamClient: client,
+	}
+
+	req := minimalIngestRequest()
+	req.Id = string([]byte{0xff, 0xfe, 0xfd}) // invalid UTF-8: proto.Marshal fails
+
+	_, err := c.Ingest(context.Background(), req)
+	if got := status.Code(err); got != codes.InvalidArgument {
+		t.Fatalf("expected InvalidArgument, got %s (err=%v)", got, err)
+	}
+	if keys := r.Keys(); len(keys) != 0 {
+		t.Fatalf("expected nothing written to redis, got keys %v", keys)
+	}
+}
