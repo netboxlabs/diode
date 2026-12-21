@@ -453,3 +453,29 @@ func TestHandleStreamMessageLogsWhenDeleteFails(t *testing.T) {
 	require.Contains(t, logs.String(), "failed to delete stream entry")
 	require.Contains(t, logs.String(), msg.ID)
 }
+
+// TestConsumeIngestionStreamEmptyReadWithoutError guards against a nil
+// err.Error() when XReadGroup returns no streams and no error.
+func TestConsumeIngestionStreamEmptyReadWithoutError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mockRedisClient := new(mr.RedisClient)
+
+	mockRedisClient.On("XGroupCreateMkStream", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Return(redis.NewStatusCmd(ctx))
+	empty := redis.NewXStreamSliceCmd(ctx)
+	empty.SetVal([]redis.XStream{})
+	mockRedisClient.On("XReadGroup", mock.Anything, mock.Anything).
+		Run(func(mock.Arguments) { cancel() }).
+		Return(empty).Once()
+
+	p := &IngestionProcessor{
+		redisStreamClient: mockRedisClient,
+		logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	require.NotPanics(t, func() {
+		require.NoError(t, p.consumeIngestionStream(ctx, "test-stream", "test-group", "test-consumer"))
+	})
+	mockRedisClient.AssertExpectations(t)
+}
