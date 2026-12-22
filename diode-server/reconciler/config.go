@@ -1,6 +1,10 @@
 package reconciler
 
 import (
+	"net"
+	"net/url"
+	"strconv"
+
 	"github.com/netboxlabs/diode/diode-server/telemetry"
 	"github.com/netboxlabs/diode/diode-server/tls"
 )
@@ -54,4 +58,16 @@ type Config struct {
 	// entity state. graph.Service.ListEntities metadata filters find nothing
 	// older. 0 keeps it forever. Only used when graph DB is enabled.
 	GraphSnapshotHistoryRetentionDays uint16 `envconfig:"GRAPH_SNAPSHOT_HISTORY_RETENTION_DAYS" default:"7"`
+}
+
+// PostgresURL is the connection string for the configured PostgreSQL database.
+// Every value is escaped, so a user name, password or database name may hold any character.
+func (c Config) PostgresURL() string {
+	return (&url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(c.PostgresUser, c.PostgresPassword),
+		Host:     net.JoinHostPort(c.PostgresHost, strconv.Itoa(c.PostgresPort)),
+		Path:     "/" + c.PostgresDBName,
+		RawQuery: url.Values{"sslmode": {c.PostgresSSLMode}}.Encode(),
+	}).String()
 }
