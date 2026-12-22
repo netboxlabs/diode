@@ -5,8 +5,8 @@
 // source: diode/v1/ingester.proto
 
 // Generated Code. DO NOT EDIT.
-// Source: NetBox v4.7.0
-// Timestamp: 2026-09-02 20:52:37Z
+// Source: NetBox v4.8.0-pre
+// Timestamp: 2026-12-14 14:23:49Z
 
 package diodepb
 

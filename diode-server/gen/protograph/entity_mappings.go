@@ -227,6 +227,8 @@ func CreateEntityFromInterface(fieldValue any) *diodepb.Entity {
 		return &diodepb.Entity{Entity: &diodepb.Entity_CoolingSource{CoolingSource: v}}
 	case *diodepb.ModuleBayType:
 		return &diodepb.Entity{Entity: &diodepb.Entity_ModuleBayType{ModuleBayType: v}}
+	case *diodepb.MACBlock:
+		return &diodepb.Entity{Entity: &diodepb.Entity_MacBlock{MacBlock: v}}
 	default:
 		return nil
 	}
@@ -452,6 +454,8 @@ func GetEntityTypeName(fieldValue any) string {
 		return "CoolingSource"
 	case *diodepb.ModuleBayType:
 		return "ModuleBayType"
+	case *diodepb.MACBlock:
+		return "MACBlock"
 	default:
 		return "unknown"
 	}
@@ -676,6 +680,8 @@ func IsKnownEntityType(fieldValue any) bool {
 		return true
 	case *diodepb.ModuleBayType:
 		return true
+	case *diodepb.MACBlock:
+		return true
 	default:
 		return false
 	}
@@ -791,6 +797,7 @@ func GetAllEntityTypes() []string {
 		"CoolingOutflow",
 		"CoolingSource",
 		"ModuleBayType",
+		"MACBlock",
 	}
 }
 

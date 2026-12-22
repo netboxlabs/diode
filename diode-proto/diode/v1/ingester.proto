@@ -1,8 +1,8 @@
 syntax = "proto3";
 
 // Generated Code. DO NOT EDIT.
-// Source: NetBox v4.7.0
-// Timestamp: 2026-09-02 20:52:37Z
+// Source: NetBox v4.8.0-pre
+// Timestamp: 2026-12-14 14:23:49Z
 
 package diode.v1;
 
@@ -133,6 +133,7 @@ message Entity {
     CoolingOutflow cooling_outflow = 105;
     CoolingSource cooling_source = 106;
     ModuleBayType module_bay_type = 107;
+    MACBlock mac_block = 108;
   }
 }
 
@@ -299,6 +300,8 @@ message Cable {
       "single-1c4p",
       "single-1c6p",
       "single-1c8p",
+      "trunk-12c1p",
+      "trunk-24c1p",
       "trunk-2c12p",
       "trunk-2c1p",
       "trunk-2c2p",
@@ -306,12 +309,16 @@ message Cable {
       "trunk-2c4p-shuffle",
       "trunk-2c6p",
       "trunk-2c8p",
+      "trunk-3c12p",
+      "trunk-3c8p",
+      "trunk-4c12p",
       "trunk-4c1p",
       "trunk-4c2p",
       "trunk-4c4p",
       "trunk-4c4p-shuffle",
       "trunk-4c6p",
       "trunk-4c8p",
+      "trunk-8c1p",
       "trunk-8c4p"
     ]
   }];
@@ -379,7 +386,7 @@ message Circuit {
   }];
   optional string comments = 13;
   repeated Tag tags = 14;
-  repeated CircuitGroupAssignment assignments = 15;
+  repeated CircuitGroupAssignment assignments = 15 [deprecated = true];
   map<string, CustomFieldValue> custom_fields = 16;
   google.protobuf.Struct metadata = 17 [(netbox_supported) = false];
   optional Owner owner = 18;
@@ -715,6 +722,7 @@ message ContactAssignment {
     CoolingOutflow object_cooling_outflow = 109;
     CoolingSource object_cooling_source = 110;
     ModuleBayType object_module_bay_type = 111;
+    MACBlock object_mac_block = 112;
   }
   Contact contact = 89;
   optional ContactRole role = 90;
@@ -861,6 +869,7 @@ message CustomFieldObjectReference {
     CoolingOutflow cooling_outflow = 103;
     CoolingSource cooling_source = 104;
     ModuleBayType module_bay_type = 105;
+    MACBlock mac_block = 106;
   }
 }
 
@@ -949,6 +958,7 @@ message Device {
       "liquid"
     ]
   }];
+  optional bool replicate_components = 32;
 }
 
 message DeviceBay {
@@ -1170,6 +1180,7 @@ message FHRPGroupAssignment {
     CoolingOutflow interface_cooling_outflow = 106;
     CoolingSource interface_cooling_source = 107;
     ModuleBayType interface_module_bay_type = 108;
+    MACBlock interface_mac_block = 109;
   }
   int64 priority = 90;
   google.protobuf.Struct metadata = 96 [(netbox_supported) = false];
@@ -1366,6 +1377,7 @@ message GenericObject {
     CoolingOutflow object_cooling_outflow = 103;
     CoolingSource object_cooling_source = 104;
     ModuleBayType object_module_bay_type = 105;
+    MACBlock object_mac_block = 106;
   }
 }
 
@@ -1820,14 +1832,17 @@ message Interface {
       "infiniband-fdr10",
       "infiniband-fdr10-4x",
       "infiniband-hdr",
+      "infiniband-hdr-2x",
       "infiniband-hdr-4x",
       "infiniband-ndr",
+      "infiniband-ndr-2x",
       "infiniband-ndr-4x",
       "infiniband-qdr",
       "infiniband-qdr-4x",
       "infiniband-sdr",
       "infiniband-sdr-4x",
       "infiniband-xdr",
+      "infiniband-xdr-2x",
       "infiniband-xdr-4x",
       "juniper-vcp",
       "lag",
@@ -2119,6 +2134,27 @@ message Interface {
   optional int64 channels = 37;
   optional int64 channel_id = 38;
   optional string mac_address = 39;
+  optional string lag_mode = 40 [(validate.rules).string = {
+    in: [
+      "active-backup",
+      "balance-alb",
+      "balance-rr",
+      "balance-tlb",
+      "broadcast",
+      "lacp",
+      "static"
+    ]
+  }];
+  optional string lag_hash_policy = 41 [(validate.rules).string = {
+    in: [
+      "encap2+3",
+      "encap3+4",
+      "layer2",
+      "layer2+3",
+      "layer3+4",
+      "vlan+srcmac"
+    ]
+  }];
 }
 
 message InventoryItem {
@@ -2320,6 +2356,7 @@ message L2VPNTermination {
     CoolingOutflow assigned_object_cooling_outflow = 107;
     CoolingSource assigned_object_cooling_source = 108;
     ModuleBayType assigned_object_module_bay_type = 109;
+    MACBlock assigned_object_mac_block = 110;
   }
   repeated Tag tags = 5;
   map<string, CustomFieldValue> custom_fields = 6;
@@ -3266,6 +3303,7 @@ message Tag {
       "dcim.inventoryitemrole",
       "dcim.location",
       "dcim.macaddress",
+      "dcim.macblock",
       "dcim.manufacturer",
       "dcim.module",
       "dcim.modulebay",
@@ -3519,6 +3557,7 @@ message TunnelTermination {
     CoolingOutflow termination_cooling_outflow = 109;
     CoolingSource termination_cooling_source = 110;
     ModuleBayType termination_module_bay_type = 111;
+    MACBlock termination_mac_block = 112;
   }
   optional IPAddress outside_ip = 91;
   repeated Tag tags = 92;
@@ -3584,6 +3623,7 @@ message VLANTranslationPolicy {
   google.protobuf.Struct metadata = 3 [(netbox_supported) = false];
   optional Owner owner = 4;
   optional string comments = 5;
+  repeated Tag tags = 6;
 }
 
 message VLANTranslationRule {
@@ -3592,6 +3632,7 @@ message VLANTranslationRule {
   int64 remote_vid = 3;
   optional string description = 4;
   google.protobuf.Struct metadata = 5 [(netbox_supported) = false];
+  repeated Tag tags = 6;
 }
 
 message VMInterface {
@@ -3927,6 +3968,7 @@ message CustomField {
       "dcim.inventoryitemrole",
       "dcim.location",
       "dcim.macaddress",
+      "dcim.macblock",
       "dcim.manufacturer",
       "dcim.module",
       "dcim.modulebay",
@@ -4070,6 +4112,7 @@ message CustomField {
       "dcim.inventoryitemrole",
       "dcim.location",
       "dcim.macaddress",
+      "dcim.macblock",
       "dcim.manufacturer",
       "dcim.module",
       "dcim.modulebay",
@@ -4267,6 +4310,7 @@ message JournalEntry {
     CoolingOutflow assigned_object_cooling_outflow = 109;
     CoolingSource assigned_object_cooling_source = 110;
     ModuleBayType assigned_object_module_bay_type = 111;
+    MACBlock assigned_object_mac_block = 112;
   }
   optional string kind = 93 [(validate.rules).string = {
     in: [
@@ -4351,6 +4395,7 @@ message CustomLink {
       "dcim.inventoryitemrole",
       "dcim.location",
       "dcim.macaddress",
+      "dcim.macblock",
       "dcim.manufacturer",
       "dcim.module",
       "dcim.modulebay",
@@ -4421,6 +4466,7 @@ message CustomLink {
   }];
   google.protobuf.Struct metadata = 10 [(netbox_supported) = false];
   optional Owner owner = 11;
+  optional bool restricted = 12;
 }
 
 message Owner {
@@ -4634,6 +4680,19 @@ message ModuleBayType {
   string slug = 2;
   optional Manufacturer manufacturer = 3;
   optional string color = 4;
+  optional string description = 5;
+  optional Owner owner = 6;
+  optional string comments = 7;
+  repeated Tag tags = 8;
+  map<string, CustomFieldValue> custom_fields = 9;
+  google.protobuf.Struct metadata = 10 [(netbox_supported) = false];
+}
+
+message MACBlock {
+  string prefix = 1;
+  optional int64 prefix_length = 2;
+  optional string name = 3;
+  optional bool enforce_unique = 4;
   optional string description = 5;
   optional Owner owner = 6;
   optional string comments = 7;
