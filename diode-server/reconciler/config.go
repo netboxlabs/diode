@@ -1,7 +1,6 @@
 package reconciler
 
 import (
-	"net"
 	"net/url"
 	"strconv"
 
@@ -62,12 +61,16 @@ type Config struct {
 
 // PostgresURL is the connection string for the configured PostgreSQL database.
 // Every value is escaped, so a user name, password or database name may hold any character.
+// The host and port travel in the query, because a Unix socket path cannot sit in the URL authority.
 func (c Config) PostgresURL() string {
+	query := url.Values{"port": {strconv.Itoa(c.PostgresPort)}, "sslmode": {c.PostgresSSLMode}}
+	if c.PostgresHost != "" {
+		query.Set("host", c.PostgresHost)
+	}
 	return (&url.URL{
 		Scheme:   "postgres",
 		User:     url.UserPassword(c.PostgresUser, c.PostgresPassword),
-		Host:     net.JoinHostPort(c.PostgresHost, strconv.Itoa(c.PostgresPort)),
 		Path:     "/" + c.PostgresDBName,
-		RawQuery: url.Values{"sslmode": {c.PostgresSSLMode}}.Encode(),
+		RawQuery: query.Encode(),
 	}).String()
 }

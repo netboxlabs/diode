@@ -71,3 +71,27 @@ func TestConfigPostgresURLAppliesTheSSLMode(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, conn.TLSConfig)
 }
+
+func TestConfigPostgresURLCarriesTheHostAsConfigured(t *testing.T) {
+	hosts := []string{"db.example.com", "10.0.0.5", "::1", "fe80::1%eth0", "/var/run/postgresql", "/cloudsql/proj:region:inst"}
+
+	for _, host := range hosts {
+		t.Run(host, func(t *testing.T) {
+			cfg := Config{PostgresHost: host, PostgresPort: 5433, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "secret", PostgresSSLMode: "disable"}
+
+			conn, err := pgx.ParseConfig(cfg.PostgresURL())
+
+			require.NoError(t, err)
+			require.Equal(t, host, conn.Host)
+			require.EqualValues(t, 5433, conn.Port)
+		})
+	}
+}
+
+func TestConfigPostgresURLParsesWithoutAHost(t *testing.T) {
+	cfg := Config{PostgresPort: 5432, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "secret", PostgresSSLMode: "disable"}
+
+	_, err := pgx.ParseConfig(cfg.PostgresURL())
+
+	require.NoError(t, err)
+}
