@@ -36,7 +36,7 @@ const upstreamTokenTimeout = 10 * time.Second
 // Server is a auth Server
 type Server struct {
 	config         Config
-	keyfunc        keyfunc.Keyfunc
+	keyfunc        jwt.Keyfunc
 	logger         *slog.Logger
 	httpServer     *http.Server
 	httpClient     *http.Client
@@ -47,7 +47,42 @@ type Server struct {
 	decorators     []ClientInfoDecorator
 	tokenCache     *tokenCache
 	issuanceGate   TokenIssuanceGate
+	tokenIssuer    TokenIssuer
 	metrics        Metrics
+}
+
+// TokenResponse is a complete response to a token request.
+type TokenResponse struct {
+	StatusCode int
+	Header     http.Header
+	Body       []byte
+}
+
+// TokenIssuer answers token requests in place of the upstream OAuth2 server.
+//
+// A rejection of the request, such as invalid client credentials, is a TokenResponse
+// with an OAuth2 error body. An error means that no response could be produced.
+type TokenIssuer interface {
+	IssueToken(ctx context.Context, header http.Header, body []byte) (*TokenResponse, error)
+}
+
+// ServerOption configures a Server.
+type ServerOption func(*Server)
+
+// WithKeyfunc verifies tokens with kf. The server then does not fetch the JWK set
+// of the upstream OAuth2 server.
+func WithKeyfunc(kf jwt.Keyfunc) ServerOption {
+	return func(s *Server) {
+		s.keyfunc = kf
+	}
+}
+
+// WithTokenIssuer answers token requests with issuer. The server then does not forward
+// them to the upstream OAuth2 server.
+func WithTokenIssuer(issuer TokenIssuer) ServerOption {
+	return func(s *Server) {
+		s.tokenIssuer = issuer
+	}
 }
 
 // upstreamTokenResponse is a buffered upstream token response. Token responses are
@@ -138,20 +173,15 @@ type ClientInfoDecorator interface {
 }
 
 // NewServer creates a new auth server
-func NewServer(ctx context.Context, logger *slog.Logger, tokenParser TokenParser, clientManager ClientManager, tokenOwnership TokenOwnershipProvider) (*Server, error) {
+func NewServer(ctx context.Context, logger *slog.Logger, tokenParser TokenParser, clientManager ClientManager, tokenOwnership TokenOwnershipProvider, opts ...ServerOption) (*Server, error) {
 	var cfg Config
 	envconfig.MustProcess("", &cfg)
 
 	mux := http.NewServeMux()
 
-	jwkSetURL := cfg.OAuth2.PublicServerURL + "/.well-known/jwks.json"
-	k, err := keyfunc.NewDefaultCtx(ctx, []string{jwkSetURL})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create keyfunc: %w", err)
-	}
-
 	var cache *tokenCache
 	if cfg.OAuth2.TokenCache.Enabled {
+		var err error
 		cache, err = newTokenCache(cfg.OAuth2.TokenCache)
 		if err != nil {
 			return nil, err
@@ -159,10 +189,9 @@ func NewServer(ctx context.Context, logger *slog.Logger, tokenParser TokenParser
 	}
 
 	server := &Server{
-		config:  cfg,
-		keyfunc: k,
-		logger:  logger,
-		mux:     mux,
+		config: cfg,
+		logger: logger,
+		mux:    mux,
 		httpClient: &http.Client{
 			Transport: otelhttp.NewTransport(http.DefaultTransport),
 			Timeout:   upstreamTokenTimeout,
@@ -175,6 +204,19 @@ func NewServer(ctx context.Context, logger *slog.Logger, tokenParser TokenParser
 		tokenParser:    tokenParser,
 		clientManager:  clientManager,
 		tokenOwnership: tokenOwnership,
+	}
+
+	for _, opt := range opts {
+		opt(server)
+	}
+
+	if server.keyfunc == nil {
+		jwkSetURL := cfg.OAuth2.PublicServerURL + "/.well-known/jwks.json"
+		k, err := keyfunc.NewDefaultCtx(ctx, []string{jwkSetURL})
+		if err != nil {
+			return nil, fmt.Errorf("failed to create keyfunc: %w", err)
+		}
+		server.keyfunc = k.Keyfunc
 	}
 
 	server.RegisterHandlers()
@@ -321,7 +363,7 @@ func (s *Server) getAuthToken(r *http.Request) (string, error) {
 }
 
 func (s *Server) validateToken(jwtToken string) (jwt.MapClaims, error) {
-	token, err := s.tokenParser.Parse(jwtToken, s.keyfunc.Keyfunc)
+	token, err := s.tokenParser.Parse(jwtToken, s.keyfunc)
 	if err != nil {
 		// Invalid token format or signature
 		return nil, NewAuthError("failed to validate token", http.StatusUnauthorized)
@@ -555,7 +597,8 @@ func (s *Server) proxyToken(w http.ResponseWriter, r *http.Request, body []byte)
 	s.writeUpstreamResponse(w, resp)
 }
 
-// requestToken performs the upstream token request.
+// requestToken obtains a token response from the token issuer, or from the upstream
+// OAuth2 server when no issuer is set.
 //
 // The call is deliberately detached from the caller's context. A caller that gives up
 // must not abort an in-flight upstream transaction, and under single-flight it must not
@@ -564,6 +607,18 @@ func (s *Server) proxyToken(w http.ResponseWriter, r *http.Request, body []byte)
 func (s *Server) requestToken(ctx context.Context, header http.Header, body []byte) (*upstreamTokenResponse, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamTokenTimeout)
 	defer cancel()
+
+	if s.tokenIssuer != nil {
+		resp, err := s.tokenIssuer.IssueToken(ctx, header, body)
+		if err != nil {
+			return nil, fmt.Errorf("failed to issue token: %w", err)
+		}
+		return &upstreamTokenResponse{
+			statusCode: resp.StatusCode,
+			header:     resp.Header,
+			body:       resp.Body,
+		}, nil
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.config.OAuth2.PublicServerURL+"/oauth2/token", bytes.NewReader(body))
 	if err != nil {
