@@ -24,6 +24,25 @@ import (
 func startMigratedPostgres(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx := context.Background()
+	dsn := startPostgres(t)
+
+	db, err := sql.Open("pgx", dsn)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	m, err := migrator.NewMigrator(slog.Default(), "postgres", db, "migrations", "")
+	require.NoError(t, err)
+	require.NoError(t, m.Run(ctx, migrator.OperationUp))
+
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// startPostgres starts an empty Postgres container and returns its DSN.
+func startPostgres(t *testing.T) string {
+	t.Helper()
+	ctx := context.Background()
 
 	ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
@@ -41,19 +60,7 @@ func startMigratedPostgres(t *testing.T) *pgxpool.Pool {
 	require.NoError(t, err)
 	port, err := ctr.MappedPort(ctx, "5432/tcp")
 	require.NoError(t, err)
-	dsn := fmt.Sprintf("postgres://diode:diode@%s:%s/diode?sslmode=disable", host, port.Port())
-
-	db, err := sql.Open("pgx", dsn)
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-	m, err := migrator.NewMigrator(slog.Default(), "postgres", db, "migrations", "")
-	require.NoError(t, err)
-	require.NoError(t, m.Run(ctx, migrator.OperationUp))
-
-	pool, err := pgxpool.New(ctx, dsn)
-	require.NoError(t, err)
-	t.Cleanup(pool.Close)
-	return pool
+	return fmt.Sprintf("postgres://diode:diode@%s:%s/diode?sslmode=disable", host, port.Port())
 }
 
 // A DELETE whose rows span several (state, object_type) counter cells must
