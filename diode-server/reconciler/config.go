@@ -1,6 +1,8 @@
 package reconciler
 
 import (
+	"time"
+
 	"github.com/netboxlabs/diode/diode-server/telemetry"
 	"github.com/netboxlabs/diode/diode-server/tls"
 )
@@ -41,6 +43,12 @@ type Config struct {
 
 	AutoApplyProcessorBatchSize   int32 `envconfig:"AUTO_APPLY_PROCESSOR_BATCH_SIZE" default:"100"`
 	AutoApplyProcessorConcurrency int   `envconfig:"AUTO_APPLY_PROCESSOR_CONCURRENCY" default:"1"`
+
+	// DeviationCounterTickInterval is how often the reconciler folds the
+	// deviation counter log into the counters, so they lag by about this much.
+	// A tick whose folding takes longer is logged as an error. The reconciler does not
+	// start with a value that is not positive.
+	DeviationCounterTickInterval time.Duration `envconfig:"DEVIATION_COUNTER_TICK_INTERVAL" default:"1s"`
 
 	// Experimental
 	EnableGraphDB bool `envconfig:"ENABLE_GRAPH_DB" default:"false"`
