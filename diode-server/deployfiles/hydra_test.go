@@ -103,6 +103,8 @@ func TestComposeHydraEntrypointAcceptsEachFormOfHost(t *testing.T) {
 		"10.0.0.1":           "10.0.0.1",
 		"[::1]":              "::1",
 		"[fe80::1%25eth0]":   "fe80::1%eth0",
+		"[fe80::1%25br-lan]": "fe80::1%br-lan",
+		"[fe80::1%25wg_0]":   "fe80::1%wg_0",
 		"[::ffff:192.0.2.1]": "::ffff:192.0.2.1",
 	} {
 		t.Run(configuredHost, func(t *testing.T) {
