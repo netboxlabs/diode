@@ -63,16 +63,17 @@ type Config struct {
 
 // PostgresURL is the connection string for the configured PostgreSQL database.
 // Every value is escaped, so a user name, password or database name may hold any character.
-// A trailing line ending is dropped, because a value read from a file often carries one.
+// Space, tab, LF, CR, VT and FF at either end of a value are dropped: a value read from a file
+// often carries a line ending, and pgx's key=value form drops the same six characters.
 // The host and port travel in the query, because a Unix socket path cannot sit in the URL authority.
 // The database name travels there too, because pgx drops leading slashes from the URL path.
 //
 // An empty host, user or database name is an error: pgx would fill each one with a default
 // of its own, and the reconciler would migrate whatever database that reached.
 func (c Config) PostgresURL() (string, error) {
-	host := trimLineEnding(c.PostgresHost)
-	user := trimLineEnding(c.PostgresUser)
-	dbName := trimLineEnding(c.PostgresDBName)
+	host := trimASCIISpace(c.PostgresHost)
+	user := trimASCIISpace(c.PostgresUser)
+	dbName := trimASCIISpace(c.PostgresDBName)
 
 	var empty []string
 	for _, required := range []struct{ variable, value string }{
@@ -90,16 +91,16 @@ func (c Config) PostgresURL() (string, error) {
 
 	return (&url.URL{
 		Scheme: "postgres",
-		User:   url.UserPassword(user, trimLineEnding(c.PostgresPassword)),
+		User:   url.UserPassword(user, trimASCIISpace(c.PostgresPassword)),
 		RawQuery: url.Values{
 			"host":    {host},
 			"port":    {strconv.Itoa(c.PostgresPort)},
 			"dbname":  {dbName},
-			"sslmode": {trimLineEnding(c.PostgresSSLMode)},
+			"sslmode": {trimASCIISpace(c.PostgresSSLMode)},
 		}.Encode(),
 	}).String(), nil
 }
 
-func trimLineEnding(value string) string {
-	return strings.TrimRight(value, "\r\n")
+func trimASCIISpace(value string) string {
+	return strings.Trim(value, " \t\n\v\f\r")
 }

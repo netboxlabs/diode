@@ -12,20 +12,20 @@ import (
 // Both parse it with pgx, so the values pgx reads back must be the values that were configured.
 func TestConfigPostgresURLCarriesEveryValueAsConfigured(t *testing.T) {
 	values := map[string]string{
-		"plain":                      "secret",
-		"at colon slash":             "p@ss:w/rd",
-		"percent and escape":         "p%41ss%",
-		"space":                      "pass word",
-		"quote inside":               "pa'ss",
-		"quote first":                "'pass",
-		"quote last":                 "pass'",
-		"quote and space":            "it's a pass",
-		"double quote":               `pa"ss`,
-		"backslash":                  `pa\ss`,
-		"every character together":   "p@ss:w/rd%41 'q' \"x\" \\ #?&=+",
-		"query and fragment marks":   "p#ss?sslmode=disable&x=1",
-		"empty":                      "",
-		"leading and trailing space": " pass ",
+		"plain":                          "secret",
+		"at colon slash":                 "p@ss:w/rd",
+		"percent and escape":             "p%41ss%",
+		"space":                          "pass word",
+		"quote inside":                   "pa'ss",
+		"quote first":                    "'pass",
+		"quote last":                     "pass'",
+		"quote and space":                "it's a pass",
+		"double quote":                   `pa"ss`,
+		"backslash":                      `pa\ss`,
+		"every character together":       "p@ss:w/rd%41 'q' \"x\" \\ #?&=+",
+		"query and fragment marks":       "p#ss?sslmode=disable&x=1",
+		"empty":                          "",
+		"non-breaking space at each end": "\u00a0pass\u00a0",
 	}
 	parsers := map[string]func(string) (*pgx.ConnConfig, error){
 		"pgx": pgx.ParseConfig,
@@ -98,7 +98,7 @@ func TestConfigPostgresURLRejectsAnEmptyRequiredValue(t *testing.T) {
 	}
 
 	for variable, set := range variables {
-		for name, empty := range map[string]string{"empty": "", "only a line ending": "\r\n"} {
+		for name, empty := range map[string]string{"empty": "", "only whitespace": " \t\n\v\f\r"} {
 			t.Run(variable+"/"+name, func(t *testing.T) {
 				cfg := complete
 				set(&cfg, empty)
@@ -142,34 +142,42 @@ func postgresURL(t *testing.T, cfg Config) string {
 	return dsn
 }
 
-// The old key=value string ended a value at whitespace, so a value read from a file with a
-// trailing line ending connected. It must still connect.
-func TestConfigPostgresURLIgnoresATrailingLineEnding(t *testing.T) {
+// pgx's key=value form drops ASCII whitespace at either end of a value, so a value that carries
+// some, such as a line ending read from a file, must build the same connection string without it.
+func TestConfigPostgresURLIgnoresASCIIWhitespaceAtEitherEnd(t *testing.T) {
 	trimmed := Config{PostgresHost: "db.example.com", PostgresPort: 5433, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "secret", PostgresSSLMode: "require"}
+	whitespace := map[string]string{"space": " ", "tab": "\t", "LF": "\n", "CR": "\r", "VT": "\v", "FF": "\f", "CRLF": "\r\n", "all six": " \t\n\v\f\r"}
+	sides := map[string]func(value, edge string) string{
+		"leading":  func(value, edge string) string { return edge + value },
+		"trailing": func(value, edge string) string { return value + edge },
+		"both":     func(value, edge string) string { return edge + value + edge },
+	}
 
-	for name, ending := range map[string]string{"LF": "\n", "CRLF": "\r\n", "repeated": "\n\r\n"} {
-		t.Run(name, func(t *testing.T) {
-			cfg := Config{
-				PostgresHost:     trimmed.PostgresHost + ending,
-				PostgresPort:     trimmed.PostgresPort,
-				PostgresDBName:   trimmed.PostgresDBName + ending,
-				PostgresUser:     trimmed.PostgresUser + ending,
-				PostgresPassword: trimmed.PostgresPassword + ending,
-				PostgresSSLMode:  trimmed.PostgresSSLMode + ending,
-			}
+	for name, edge := range whitespace {
+		for side, pad := range sides {
+			t.Run(name+"/"+side, func(t *testing.T) {
+				cfg := Config{
+					PostgresHost:     pad(trimmed.PostgresHost, edge),
+					PostgresPort:     trimmed.PostgresPort,
+					PostgresDBName:   pad(trimmed.PostgresDBName, edge),
+					PostgresUser:     pad(trimmed.PostgresUser, edge),
+					PostgresPassword: pad(trimmed.PostgresPassword, edge),
+					PostgresSSLMode:  pad(trimmed.PostgresSSLMode, edge),
+				}
 
-			require.Equal(t, postgresURL(t, trimmed), postgresURL(t, cfg))
-		})
+				require.Equal(t, postgresURL(t, trimmed), postgresURL(t, cfg))
+			})
+		}
 	}
 }
 
-func TestConfigPostgresURLKeepsALineEndingInsideAValue(t *testing.T) {
-	cfg := Config{PostgresHost: "db.example.com", PostgresPort: 5433, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "sec\nret", PostgresSSLMode: "disable"}
+func TestConfigPostgresURLKeepsWhitespaceInsideAValue(t *testing.T) {
+	cfg := Config{PostgresHost: "db.example.com", PostgresPort: 5433, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "s e\tc\nr\re\vt\fs", PostgresSSLMode: "disable"}
 
 	conn, err := pgx.ParseConfig(postgresURL(t, cfg))
 
 	require.NoError(t, err)
-	require.Equal(t, "sec\nret", conn.Password)
+	require.Equal(t, cfg.PostgresPassword, conn.Password)
 }
 
 func TestConfigPostgresURLCarriesASlashInTheDatabaseName(t *testing.T) {
