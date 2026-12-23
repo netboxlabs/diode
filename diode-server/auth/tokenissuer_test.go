@@ -100,6 +100,27 @@ func TestTokenIssuerErrorIsBadGateway(t *testing.T) {
 	require.Zero(t, up.calls.Load())
 }
 
+// emptyIssuer breaks the TokenIssuer contract: it returns neither a response nor an error.
+type emptyIssuer struct{}
+
+func (emptyIssuer) IssueToken(context.Context, http.Header, []byte) (*TokenResponse, error) {
+	return nil, nil
+}
+
+func TestTokenIssuerWithoutResponseIsBadGateway(t *testing.T) {
+	for name, cfg := range map[string]TokenCacheConfig{
+		"without cache": {},
+		"with cache":    testCacheConfig(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newIssuerServer(t, emptyIssuer{}, cfg)
+
+			rec := tokenRequest(t, s, clientCredentialsForm(testClientSecret, "diode:ingest"))
+			require.Equal(t, http.StatusBadGateway, rec.Code)
+		})
+	}
+}
+
 func TestWithKeyfuncDoesNotFetchUpstreamKeys(t *testing.T) {
 	fetched := false
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

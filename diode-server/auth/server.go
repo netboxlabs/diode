@@ -613,6 +613,9 @@ func (s *Server) requestToken(ctx context.Context, header http.Header, body []by
 		if err != nil {
 			return nil, fmt.Errorf("failed to issue token: %w", err)
 		}
+		if resp == nil {
+			return nil, errors.New("token issuer returned no response")
+		}
 		return &upstreamTokenResponse{
 			statusCode: resp.StatusCode,
 			header:     resp.Header,
