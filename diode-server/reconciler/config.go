@@ -62,14 +62,15 @@ type Config struct {
 }
 
 // PostgresURL is the connection string for the configured PostgreSQL database.
-// Every value is escaped, so a user name, password or database name may hold any character.
+// Every value is escaped, so no character in a value is read as URL syntax.
 // Space, tab, LF, CR, VT and FF at either end of a value are dropped: a value read from a file
-// often carries a line ending, and pgx's key=value form drops the same six characters.
+// often carries a line ending, and pgx's key=value form drops them from an unquoted value.
 // The host and port travel in the query, because a Unix socket path cannot sit in the URL authority.
 // The database name travels there too, because pgx drops leading slashes from the URL path.
 //
-// An empty host, user or database name is an error: pgx would fill each one with a default
-// of its own, and the reconciler would migrate whatever database that reached.
+// An empty host, user or database name is an error. Each would otherwise fall back to a default
+// (localhost, the OS user, the database named after the user), and the reconciler would migrate
+// whatever database that reached.
 func (c Config) PostgresURL() (string, error) {
 	host := trimASCIISpace(c.PostgresHost)
 	user := trimASCIISpace(c.PostgresUser)

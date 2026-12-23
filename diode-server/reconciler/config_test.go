@@ -142,8 +142,8 @@ func postgresURL(t *testing.T, cfg Config) string {
 	return dsn
 }
 
-// pgx's key=value form drops ASCII whitespace at either end of a value, so a value that carries
-// some, such as a line ending read from a file, must build the same connection string without it.
+// pgx's key=value form drops ASCII whitespace at either end of an unquoted value, so a value that
+// carries some, such as a line ending read from a file, must build the same connection string without it.
 func TestConfigPostgresURLIgnoresASCIIWhitespaceAtEitherEnd(t *testing.T) {
 	trimmed := Config{PostgresHost: "db.example.com", PostgresPort: 5433, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "secret", PostgresSSLMode: "require"}
 	whitespace := map[string]string{"space": " ", "tab": "\t", "LF": "\n", "CR": "\r", "VT": "\v", "FF": "\f", "CRLF": "\r\n", "all six": " \t\n\v\f\r"}
