@@ -4,6 +4,7 @@ package deployfiles_test
 
 import (
 	"context"
+	"io"
 	"os"
 	"regexp"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	"github.com/testcontainers/testcontainers-go/wait"
 	"gopkg.in/yaml.v3"
 
@@ -29,11 +31,12 @@ const (
 type role struct{ user, password, dbName string }
 
 // hardRole has the characters that break a value pasted into SQL or folded by an unquoted identifier.
+// The = makes libpq read a database name as a list of connection settings.
 func hardRole(name string) role {
 	return role{
-		user:     name + ` Us'er "#1`,
+		user:     name + ` Us'er "=#1`,
 		password: name + ` p'a/s@s#w d*&x\"$`,
-		dbName:   name + ` D'b "#1`,
+		dbName:   name + ` D'b "=#1`,
 	}
 }
 
@@ -58,6 +61,17 @@ func TestComposeInitScriptCreatesWhatPostgresURLConnectsTo(t *testing.T) {
 	for prefix, configured := range roles {
 		t.Run(prefix, func(t *testing.T) { requireLogin(t, ctr, configured) })
 	}
+	t.Run("health check", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		exitCode, output, err := ctr.Exec(ctx, []string{"sh", "-c", composePostgresHealthCheck(t)}, tcexec.Multiplexed())
+
+		require.NoError(t, err)
+		report, err := io.ReadAll(output)
+		require.NoError(t, err)
+		require.Zero(t, exitCode, "services that wait for a healthy postgres do not start: %s", report)
+	})
 }
 
 func TestChartInitScriptCreatesWhatPostgresURLConnectsTo(t *testing.T) {
@@ -97,6 +111,26 @@ func composeInitScript(t *testing.T) string {
 	}
 	require.Fail(t, "the postgres service sets no POSTGRES_INIT_SCRIPT")
 	return ""
+}
+
+// composePostgresHealthCheck returns the shell command that decides whether the postgres service is healthy.
+func composePostgresHealthCheck(t *testing.T) string {
+	t.Helper()
+	source, err := os.ReadFile(composeFile)
+	require.NoError(t, err)
+	var compose struct {
+		Services struct {
+			Postgres struct {
+				Healthcheck struct {
+					Test string `yaml:"test"`
+				} `yaml:"healthcheck"`
+			} `yaml:"postgres"`
+		} `yaml:"services"`
+	}
+	require.NoError(t, yaml.Unmarshal(source, &compose))
+	require.NotEmpty(t, compose.Services.Postgres.Healthcheck.Test)
+	// Compose turns $$ into $ before it starts the container.
+	return strings.ReplaceAll(compose.Services.Postgres.Healthcheck.Test, "$$", "$")
 }
 
 // chartInitScript returns the script that the chart template holds, as the ConfigMap mount presents it.
