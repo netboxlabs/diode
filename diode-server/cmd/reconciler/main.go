@@ -76,7 +76,12 @@ func main() {
 
 	metricRecorder.SetServiceInfo(ctx, fmt.Sprintf("%s.%s", version.GetBuildVersion(), version.GetBuildCommit()))
 
-	dbURL := cfg.PostgresURL()
+	dbURL, err := cfg.PostgresURL()
+	if err != nil {
+		s.Logger().Error("failed to build the PostgreSQL connection string", "error", err)
+		metricRecorder.RecordServiceStartupAttempt(ctx, false)
+		os.Exit(1)
+	}
 
 	if cfg.MigrationEnabled {
 		if err := runDBMigrations(ctx, s.Logger(), dbURL); err != nil {

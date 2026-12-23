@@ -1,8 +1,10 @@
 package reconciler
 
 import (
+	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/netboxlabs/diode/diode-server/telemetry"
 	"github.com/netboxlabs/diode/diode-server/tls"
@@ -61,16 +63,43 @@ type Config struct {
 
 // PostgresURL is the connection string for the configured PostgreSQL database.
 // Every value is escaped, so a user name, password or database name may hold any character.
+// A trailing line ending is dropped, because a value read from a file often carries one.
 // The host and port travel in the query, because a Unix socket path cannot sit in the URL authority.
-func (c Config) PostgresURL() string {
-	query := url.Values{"port": {strconv.Itoa(c.PostgresPort)}, "sslmode": {c.PostgresSSLMode}}
-	if c.PostgresHost != "" {
-		query.Set("host", c.PostgresHost)
+// The database name travels there too, because pgx drops leading slashes from the URL path.
+//
+// An empty host, user or database name is an error: pgx would fill each one with a default
+// of its own, and the reconciler would migrate whatever database that reached.
+func (c Config) PostgresURL() (string, error) {
+	host := trimLineEnding(c.PostgresHost)
+	user := trimLineEnding(c.PostgresUser)
+	dbName := trimLineEnding(c.PostgresDBName)
+
+	var empty []string
+	for _, required := range []struct{ variable, value string }{
+		{"POSTGRES_HOST", host},
+		{"POSTGRES_USER", user},
+		{"POSTGRES_DB_NAME", dbName},
+	} {
+		if required.value == "" {
+			empty = append(empty, required.variable)
+		}
 	}
+	if len(empty) > 0 {
+		return "", fmt.Errorf("PostgreSQL connection settings are empty, set each one: %s", strings.Join(empty, ", "))
+	}
+
 	return (&url.URL{
-		Scheme:   "postgres",
-		User:     url.UserPassword(c.PostgresUser, c.PostgresPassword),
-		Path:     "/" + c.PostgresDBName,
-		RawQuery: query.Encode(),
-	}).String()
+		Scheme: "postgres",
+		User:   url.UserPassword(user, trimLineEnding(c.PostgresPassword)),
+		RawQuery: url.Values{
+			"host":    {host},
+			"port":    {strconv.Itoa(c.PostgresPort)},
+			"dbname":  {dbName},
+			"sslmode": {trimLineEnding(c.PostgresSSLMode)},
+		}.Encode(),
+	}).String(), nil
+}
+
+func trimLineEnding(value string) string {
+	return strings.TrimRight(value, "\r\n")
 }

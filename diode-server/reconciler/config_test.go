@@ -49,7 +49,7 @@ func TestConfigPostgresURLCarriesEveryValueAsConfigured(t *testing.T) {
 		}
 		for parserName, parse := range parsers {
 			t.Run(name+"/"+parserName, func(t *testing.T) {
-				conn, err := parse(cfg.PostgresURL())
+				conn, err := parse(postgresURL(t, cfg))
 
 				require.NoError(t, err)
 				require.Equal(t, "db.example.com", conn.Host)
@@ -66,10 +66,11 @@ func TestConfigPostgresURLCarriesEveryValueAsConfigured(t *testing.T) {
 func TestConfigPostgresURLAppliesTheSSLMode(t *testing.T) {
 	cfg := Config{PostgresHost: "db.example.com", PostgresPort: 5432, PostgresDBName: "diode", PostgresUser: "diode", PostgresSSLMode: "require"}
 
-	conn, err := pgx.ParseConfig(cfg.PostgresURL())
+	conn, err := pgx.ParseConfig(postgresURL(t, cfg))
 
 	require.NoError(t, err)
 	require.NotNil(t, conn.TLSConfig)
+	require.Empty(t, conn.Fallbacks, "require has no fallback, prefer and an unset mode fall back to plain text")
 }
 
 func TestConfigPostgresURLCarriesTheHostAsConfigured(t *testing.T) {
@@ -79,7 +80,7 @@ func TestConfigPostgresURLCarriesTheHostAsConfigured(t *testing.T) {
 		t.Run(host, func(t *testing.T) {
 			cfg := Config{PostgresHost: host, PostgresPort: 5433, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "secret", PostgresSSLMode: "disable"}
 
-			conn, err := pgx.ParseConfig(cfg.PostgresURL())
+			conn, err := pgx.ParseConfig(postgresURL(t, cfg))
 
 			require.NoError(t, err)
 			require.Equal(t, host, conn.Host)
@@ -88,10 +89,98 @@ func TestConfigPostgresURLCarriesTheHostAsConfigured(t *testing.T) {
 	}
 }
 
-func TestConfigPostgresURLParsesWithoutAHost(t *testing.T) {
-	cfg := Config{PostgresPort: 5432, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "secret", PostgresSSLMode: "disable"}
+func TestConfigPostgresURLRejectsAnEmptyRequiredValue(t *testing.T) {
+	complete := Config{PostgresHost: "db.example.com", PostgresPort: 5432, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "secret", PostgresSSLMode: "disable"}
+	variables := map[string]func(*Config, string){
+		"POSTGRES_HOST":    func(c *Config, value string) { c.PostgresHost = value },
+		"POSTGRES_USER":    func(c *Config, value string) { c.PostgresUser = value },
+		"POSTGRES_DB_NAME": func(c *Config, value string) { c.PostgresDBName = value },
+	}
 
-	_, err := pgx.ParseConfig(cfg.PostgresURL())
+	for variable, set := range variables {
+		for name, empty := range map[string]string{"empty": "", "only a line ending": "\r\n"} {
+			t.Run(variable+"/"+name, func(t *testing.T) {
+				cfg := complete
+				set(&cfg, empty)
+
+				dsn, err := cfg.PostgresURL()
+
+				require.Empty(t, dsn)
+				require.ErrorContains(t, err, variable)
+				for other := range variables {
+					if other != variable {
+						require.NotContains(t, err.Error(), other)
+					}
+				}
+				require.NotContains(t, err.Error(), "secret")
+			})
+		}
+	}
+
+	t.Run("names every empty variable", func(t *testing.T) {
+		_, err := Config{PostgresPort: 5432, PostgresPassword: "secret", PostgresSSLMode: "disable"}.PostgresURL()
+
+		for variable := range variables {
+			require.ErrorContains(t, err, variable)
+		}
+	})
+}
+
+func TestConfigPostgresURLAllowsAnEmptyPassword(t *testing.T) {
+	cfg := Config{PostgresHost: "db.example.com", PostgresPort: 5432, PostgresDBName: "diode", PostgresUser: "diode", PostgresSSLMode: "disable"}
+
+	conn, err := pgx.ParseConfig(postgresURL(t, cfg))
 
 	require.NoError(t, err)
+	require.Empty(t, conn.Password)
+}
+
+func postgresURL(t *testing.T, cfg Config) string {
+	t.Helper()
+	dsn, err := cfg.PostgresURL()
+	require.NoError(t, err)
+	return dsn
+}
+
+// The old key=value string ended a value at whitespace, so a value read from a file with a
+// trailing line ending connected. It must still connect.
+func TestConfigPostgresURLIgnoresATrailingLineEnding(t *testing.T) {
+	trimmed := Config{PostgresHost: "db.example.com", PostgresPort: 5433, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "secret", PostgresSSLMode: "require"}
+
+	for name, ending := range map[string]string{"LF": "\n", "CRLF": "\r\n", "repeated": "\n\r\n"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := Config{
+				PostgresHost:     trimmed.PostgresHost + ending,
+				PostgresPort:     trimmed.PostgresPort,
+				PostgresDBName:   trimmed.PostgresDBName + ending,
+				PostgresUser:     trimmed.PostgresUser + ending,
+				PostgresPassword: trimmed.PostgresPassword + ending,
+				PostgresSSLMode:  trimmed.PostgresSSLMode + ending,
+			}
+
+			require.Equal(t, postgresURL(t, trimmed), postgresURL(t, cfg))
+		})
+	}
+}
+
+func TestConfigPostgresURLKeepsALineEndingInsideAValue(t *testing.T) {
+	cfg := Config{PostgresHost: "db.example.com", PostgresPort: 5433, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "sec\nret", PostgresSSLMode: "disable"}
+
+	conn, err := pgx.ParseConfig(postgresURL(t, cfg))
+
+	require.NoError(t, err)
+	require.Equal(t, "sec\nret", conn.Password)
+}
+
+func TestConfigPostgresURLCarriesASlashInTheDatabaseName(t *testing.T) {
+	for _, name := range []string{"/diode", "//diode", "dio/de", "diode/", "/"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := Config{PostgresHost: "db.example.com", PostgresPort: 5433, PostgresDBName: name, PostgresUser: "diode", PostgresPassword: "secret", PostgresSSLMode: "disable"}
+
+			conn, err := pgx.ParseConfig(postgresURL(t, cfg))
+
+			require.NoError(t, err)
+			require.Equal(t, name, conn.Database)
+		})
+	}
 }
