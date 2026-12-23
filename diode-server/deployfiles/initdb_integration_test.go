@@ -104,6 +104,25 @@ func TestInitScriptErrorDoesNotPrintAPassword(t *testing.T) {
 	}
 }
 
+// The PostgreSQL image skips the init scripts when the data directory exists, and compose restarts a service that failed.
+// Without a check, the restart after a failed first init serves a database that lacks a role.
+func TestComposeInitScriptFailureStopsTheNextStart(t *testing.T) {
+	diode, hydra := rolesThatCannotBeCreated()
+	ctr, err := startPostgres(t, composePostgresRequest(t, diode, hydra), hasStopped())
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	// The data directory is a volume of the container, so it is still there, as it is when compose restarts the service.
+	err = ctr.Start(ctx)
+
+	require.NoError(t, err, "PostgreSQL must stop again, not serve the half-made database")
+	state, err := ctr.State(ctx)
+	require.NoError(t, err)
+	require.NotZero(t, state.ExitCode)
+	require.Contains(t, readLogs(t, ctr), "the first database init did not finish")
+}
+
 // composePostgres is the postgres service as the compose file wires it, with $$ already turned into $ as compose does.
 type composePostgres struct {
 	Command     []string `yaml:"command"`

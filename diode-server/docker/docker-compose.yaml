@@ -107,6 +107,10 @@ services:
 
         set -euo pipefail
 
+        # The image skips this script when the data directory exists, so a run that fails leaves a mark
+        # for the service command to find.
+        touch "$$PGDATA/diode-init-incomplete"
+
         # Create databases and users with privileges for each service
 
         psql -v ON_ERROR_STOP=1 --username "$$POSTGRES_USER" --dbname "$$POSTGRES_DB" <<-'EOSQL'
@@ -140,11 +144,18 @@ services:
             CREATE DATABASE :"hydra_db" OWNER :"hydra_user";
             GRANT ALL PRIVILEGES ON DATABASE :"hydra_db" TO :"hydra_user";
         EOSQL
+
+        rm "$$PGDATA/diode-init-incomplete"
     command:
       - sh
       - -c
       - |
         set -e
+        if [ -e "$$PGDATA/diode-init-incomplete" ]; then
+          echo "postgres: the first database init did not finish, so a role or a database is missing." >&2
+          echo "postgres: fix the error that the first start logged, remove the diode-postgres-data volume, and start again." >&2
+          exit 1
+        fi
         printf '%s\n' "$$POSTGRES_INIT_SCRIPT" > /docker-entrypoint-initdb.d/01-init-databases.sh
         chmod +x /docker-entrypoint-initdb.d/01-init-databases.sh
         docker-entrypoint.sh postgres
