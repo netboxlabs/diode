@@ -72,6 +72,18 @@ func TestComposeInitScriptCreatesWhatPostgresURLConnectsTo(t *testing.T) {
 		require.NoError(t, err)
 		require.Zero(t, exitCode, "services that wait for a healthy postgres do not start: %s", report)
 	})
+	// Last, because it ends the container. Docker kills a container that ignores the stop signal, which is exit code 137.
+	t.Run("stop", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		grace := 15 * time.Second
+
+		require.NoError(t, ctr.Stop(ctx, &grace))
+
+		state, err := ctr.State(ctx)
+		require.NoError(t, err)
+		require.Zero(t, state.ExitCode, "PostgreSQL must get the stop signal and shut down itself")
+	})
 }
 
 func TestChartInitScriptCreatesWhatPostgresURLConnectsTo(t *testing.T) {

@@ -158,7 +158,8 @@ services:
         fi
         printf '%s\n' "$$POSTGRES_INIT_SCRIPT" > /docker-entrypoint-initdb.d/01-init-databases.sh
         chmod +x /docker-entrypoint-initdb.d/01-init-databases.sh
-        docker-entrypoint.sh postgres
+        # exec, so PostgreSQL gets the stop signal. A shell in its place ignores the signal and Docker kills the container.
+        exec docker-entrypoint.sh postgres
     ports: [ ]
     healthcheck:
       # No -d: pg_isready reads a database name with = in it as a list of connection settings.
