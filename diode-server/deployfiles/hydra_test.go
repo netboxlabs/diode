@@ -1,6 +1,7 @@
 package deployfiles_test
 
 import (
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,6 +65,12 @@ func TestComposeHydraEntrypointRejectsAValueTheURLCannotHold(t *testing.T) {
 		"blank database name":    {"HYDRA_POSTGRES_DB_NAME", " \n"},
 		"empty host":             {"POSTGRES_HOST", ""},
 		"blank host":             {"POSTGRES_HOST", " \t"},
+		"host with a space":      {"POSTGRES_HOST", "post gres"},
+		"host with a bracket":    {"POSTGRES_HOST", "[::1"},
+		"host with a bad escape": {"POSTGRES_HOST", "[fe80::1%eth0]"},
+		"host with a percent":    {"POSTGRES_HOST", "post%20gres"},
+		"host with an at sign":   {"POSTGRES_HOST", "other@postgres"},
+		"host with a slash":      {"POSTGRES_HOST", "postgres/other"},
 		"empty port":             {"POSTGRES_PORT", ""},
 		"port with a space":      {"POSTGRES_PORT", "5432 "},
 		"port that is no number": {"POSTGRES_PORT", "abc"},
@@ -82,6 +89,35 @@ func TestComposeHydraEntrypointRejectsAValueTheURLCannotHold(t *testing.T) {
 			require.Contains(t, string(exit.Stderr), tc.variable)
 			require.NotContains(t, string(exit.Stderr), "secret")
 			require.Empty(t, dsn)
+		})
+	}
+}
+
+// The check on the host must not stop a host that a URL can hold.
+func TestComposeHydraEntrypointAcceptsEachFormOfHost(t *testing.T) {
+	service := composeHydraService(t, "hydra")
+
+	for configuredHost, host := range map[string]string{
+		"postgres":           "postgres",
+		"my_db-1.example":    "my_db-1.example",
+		"10.0.0.1":           "10.0.0.1",
+		"[::1]":              "::1",
+		"[fe80::1%25eth0]":   "fe80::1%eth0",
+		"[::ffff:192.0.2.1]": "::ffff:192.0.2.1",
+	} {
+		t.Run(configuredHost, func(t *testing.T) {
+			configured := map[string]string{
+				"HYDRA_POSTGRES_USER": "hydra", "HYDRA_POSTGRES_PASSWORD": "secret", "HYDRA_POSTGRES_DB_NAME": "hydra",
+				"POSTGRES_HOST": configuredHost, "POSTGRES_PORT": "5432",
+			}
+
+			dsn, _, err := runHydraEntrypoint(t, service, configured)
+
+			require.NoError(t, err)
+			parsed, err := url.Parse(dsn)
+			require.NoError(t, err)
+			require.Equal(t, host, parsed.Hostname())
+			require.Equal(t, "5432", parsed.Port())
 		})
 	}
 }

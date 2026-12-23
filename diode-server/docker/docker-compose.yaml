@@ -227,7 +227,21 @@ services:
         require HYDRA_POSTGRES_USER "$$user"
         require HYDRA_POSTGRES_DB_NAME "$$db_name"
         require POSTGRES_HOST "$$host"
-        # Hydra prints the whole URL, password included, when it cannot read the port.
+        # Hydra prints the whole URL, password included, when it cannot read the host or the port.
+        # A host is a name, an IPv4 address, or an IPv6 address in brackets. A zone in the address is written %25.
+        case $$host in
+          \[*\])
+            address=$${host#?}
+            case $${address%?} in
+              '' | *[!0-9A-Za-z:.%]* | *%[!2]* | *%2[!5]* | *% | *%2) host= ;;
+            esac
+            ;;
+          *[!0-9A-Za-z._:-]*) host= ;;
+        esac
+        if [ -z "$$host" ]; then
+          echo "hydra entrypoint: POSTGRES_HOST has a character that a host name cannot hold" >&2
+          exit 1
+        fi
         case $$POSTGRES_PORT in
           '' | *[!0-9]*)
             echo "hydra entrypoint: POSTGRES_PORT is not a number" >&2
