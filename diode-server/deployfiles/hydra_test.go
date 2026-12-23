@@ -30,7 +30,7 @@ func TestComposeStartsHydraWithTheConfiguredConnectionValues(t *testing.T) {
 		"HYDRA_POSTGRES_USER":     " \t" + user + " \r\n",
 		"HYDRA_POSTGRES_PASSWORD": " \t" + password + " \r\n",
 		"HYDRA_POSTGRES_DB_NAME":  " \t" + dbName + " \r\n",
-		"POSTGRES_HOST":           "postgres",
+		"POSTGRES_HOST":           " \tpostgres \r\n",
 		"POSTGRES_PORT":           "5433",
 	}
 
@@ -55,22 +55,31 @@ func TestComposeStartsHydraWithTheConfiguredConnectionValues(t *testing.T) {
 }
 
 // Hydra's driver fills an empty user or database name with a default of its own.
-func TestComposeHydraEntrypointRejectsAnEmptyUserOrDatabaseName(t *testing.T) {
+// A host or port that the URL cannot hold makes Hydra print the whole URL, password included.
+func TestComposeHydraEntrypointRejectsAValueTheURLCannotHold(t *testing.T) {
 	service := composeHydraService(t, "hydra")
 
-	for variable, value := range map[string]string{"HYDRA_POSTGRES_USER": "", "HYDRA_POSTGRES_DB_NAME": " \n", "POSTGRES_HOST": ""} {
-		t.Run(variable, func(t *testing.T) {
+	for name, tc := range map[string]struct{ variable, value string }{
+		"empty user":             {"HYDRA_POSTGRES_USER", ""},
+		"blank database name":    {"HYDRA_POSTGRES_DB_NAME", " \n"},
+		"empty host":             {"POSTGRES_HOST", ""},
+		"blank host":             {"POSTGRES_HOST", " \t"},
+		"empty port":             {"POSTGRES_PORT", ""},
+		"port with a space":      {"POSTGRES_PORT", "5432 "},
+		"port that is no number": {"POSTGRES_PORT", "abc"},
+	} {
+		t.Run(name, func(t *testing.T) {
 			configured := map[string]string{
 				"HYDRA_POSTGRES_USER": "hydra", "HYDRA_POSTGRES_PASSWORD": "secret", "HYDRA_POSTGRES_DB_NAME": "hydra",
 				"POSTGRES_HOST": "postgres", "POSTGRES_PORT": "5432",
 			}
-			configured[variable] = value
+			configured[tc.variable] = tc.value
 
 			dsn, _, err := runHydraEntrypoint(t, service, configured)
 
 			var exit *exec.ExitError
 			require.ErrorAs(t, err, &exit, "hydra must not start")
-			require.Contains(t, string(exit.Stderr), variable)
+			require.Contains(t, string(exit.Stderr), tc.variable)
 			require.NotContains(t, string(exit.Stderr), "secret")
 			require.Empty(t, dsn)
 		})

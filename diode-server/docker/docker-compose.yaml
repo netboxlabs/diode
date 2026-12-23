@@ -177,10 +177,22 @@ services:
           exec hydra "$$@"
         fi
 
-        # Prints the value with every byte as %XX, so the user, password and path of the URL carry any character.
-        # The white space around the value goes first, because the reconciler and the init script drop it too.
+        # Prints the value without the white space around it, because the reconciler and the init script drop it too.
+        trim() {
+          value=$$1
+          while :; do
+            case $$value in
+              [[:space:]]*) value=$${value#?} ;;
+              *[[:space:]]) value=$${value%?} ;;
+              *) break ;;
+            esac
+          done
+          printf '%s' "$$value"
+        }
+
+        # Prints the trimmed value with every byte as %XX, so the user, password and path of the URL carry any character.
         urlencode() {
-          printf '%s' "$$1" | od -An -v -tx1 | tr -d ' \n' | sed -E 's/../%&/g; s/^(%(20|09|0[a-d]))+//; s/(%(20|09|0[a-d]))+$$//'
+          trim "$$1" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'
         }
 
         # Hydra's driver replaces an empty value with a default of its own.
@@ -194,11 +206,19 @@ services:
         user=$$(urlencode "$$HYDRA_POSTGRES_USER")
         password=$$(urlencode "$$HYDRA_POSTGRES_PASSWORD")
         db_name=$$(urlencode "$$HYDRA_POSTGRES_DB_NAME")
+        host=$$(trim "$$POSTGRES_HOST")
         require HYDRA_POSTGRES_USER "$$user"
         require HYDRA_POSTGRES_DB_NAME "$$db_name"
-        require POSTGRES_HOST "$$POSTGRES_HOST"
+        require POSTGRES_HOST "$$host"
+        # Hydra prints the whole URL, password included, when it cannot read the port.
+        case $$POSTGRES_PORT in
+          '' | *[!0-9]*)
+            echo "hydra entrypoint: POSTGRES_PORT is not a number" >&2
+            exit 1
+            ;;
+        esac
 
-        export DSN="postgres://$${user}:$${password}@$${POSTGRES_HOST}:$${POSTGRES_PORT}/$${db_name}?sslmode=disable&max_conns=20&max_idle_conns=4"
+        export DSN="postgres://$${user}:$${password}@$${host}:$${POSTGRES_PORT}/$${db_name}?sslmode=disable&max_conns=20&max_idle_conns=4"
 
         exec hydra "$$@"
       - hydra-entrypoint
