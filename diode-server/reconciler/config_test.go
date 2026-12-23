@@ -26,6 +26,7 @@ func TestConfigPostgresURLCarriesEveryValueAsConfigured(t *testing.T) {
 		"query and fragment marks":       "p#ss?sslmode=disable&x=1",
 		"empty":                          "",
 		"non-breaking space at each end": "\u00a0pass\u00a0",
+		"whitespace inside":              "s e\tc\nr\re\vt\fs",
 	}
 	parsers := map[string]func(string) (*pgx.ConnConfig, error){
 		"pgx": pgx.ParseConfig,
@@ -39,14 +40,10 @@ func TestConfigPostgresURLCarriesEveryValueAsConfigured(t *testing.T) {
 	}
 
 	for name, value := range values {
-		cfg := Config{
-			PostgresHost:     "db.example.com",
-			PostgresPort:     5433,
-			PostgresDBName:   "dio" + value,
-			PostgresUser:     "us" + value,
-			PostgresPassword: value,
-			PostgresSSLMode:  "disable",
-		}
+		cfg := validConfig()
+		cfg.PostgresDBName = "dio" + value
+		cfg.PostgresUser = "us" + value
+		cfg.PostgresPassword = value
 		for parserName, parse := range parsers {
 			t.Run(name+"/"+parserName, func(t *testing.T) {
 				conn, err := parse(postgresURL(t, cfg))
@@ -64,7 +61,8 @@ func TestConfigPostgresURLCarriesEveryValueAsConfigured(t *testing.T) {
 }
 
 func TestConfigPostgresURLAppliesTheSSLMode(t *testing.T) {
-	cfg := Config{PostgresHost: "db.example.com", PostgresPort: 5432, PostgresDBName: "diode", PostgresUser: "diode", PostgresSSLMode: "require"}
+	cfg := validConfig()
+	cfg.PostgresSSLMode = "require"
 
 	conn, err := pgx.ParseConfig(postgresURL(t, cfg))
 
@@ -78,7 +76,8 @@ func TestConfigPostgresURLCarriesTheHostAsConfigured(t *testing.T) {
 
 	for _, host := range hosts {
 		t.Run(host, func(t *testing.T) {
-			cfg := Config{PostgresHost: host, PostgresPort: 5433, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "secret", PostgresSSLMode: "disable"}
+			cfg := validConfig()
+			cfg.PostgresHost = host
 
 			conn, err := pgx.ParseConfig(postgresURL(t, cfg))
 
@@ -90,7 +89,7 @@ func TestConfigPostgresURLCarriesTheHostAsConfigured(t *testing.T) {
 }
 
 func TestConfigPostgresURLRejectsAnEmptyRequiredValue(t *testing.T) {
-	complete := Config{PostgresHost: "db.example.com", PostgresPort: 5432, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "secret", PostgresSSLMode: "disable"}
+	complete := validConfig()
 	variables := map[string]func(*Config, string){
 		"POSTGRES_HOST":    func(c *Config, value string) { c.PostgresHost = value },
 		"POSTGRES_USER":    func(c *Config, value string) { c.PostgresUser = value },
@@ -126,26 +125,11 @@ func TestConfigPostgresURLRejectsAnEmptyRequiredValue(t *testing.T) {
 	})
 }
 
-func TestConfigPostgresURLAllowsAnEmptyPassword(t *testing.T) {
-	cfg := Config{PostgresHost: "db.example.com", PostgresPort: 5432, PostgresDBName: "diode", PostgresUser: "diode", PostgresSSLMode: "disable"}
-
-	conn, err := pgx.ParseConfig(postgresURL(t, cfg))
-
-	require.NoError(t, err)
-	require.Empty(t, conn.Password)
-}
-
-func postgresURL(t *testing.T, cfg Config) string {
-	t.Helper()
-	dsn, err := cfg.PostgresURL()
-	require.NoError(t, err)
-	return dsn
-}
-
 // pgx's key=value form drops ASCII whitespace at either end of an unquoted value, so a value that
 // carries some, such as a line ending read from a file, must build the same connection string without it.
 func TestConfigPostgresURLIgnoresASCIIWhitespaceAtEitherEnd(t *testing.T) {
-	trimmed := Config{PostgresHost: "db.example.com", PostgresPort: 5433, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "secret", PostgresSSLMode: "require"}
+	trimmed := validConfig()
+	trimmed.PostgresSSLMode = "require"
 	whitespace := map[string]string{"space": " ", "tab": "\t", "LF": "\n", "CR": "\r", "VT": "\v", "FF": "\f", "CRLF": "\r\n", "all six": " \t\n\v\f\r"}
 	sides := map[string]func(value, edge string) string{
 		"leading":  func(value, edge string) string { return edge + value },
@@ -156,14 +140,12 @@ func TestConfigPostgresURLIgnoresASCIIWhitespaceAtEitherEnd(t *testing.T) {
 	for name, edge := range whitespace {
 		for side, pad := range sides {
 			t.Run(name+"/"+side, func(t *testing.T) {
-				cfg := Config{
-					PostgresHost:     pad(trimmed.PostgresHost, edge),
-					PostgresPort:     trimmed.PostgresPort,
-					PostgresDBName:   pad(trimmed.PostgresDBName, edge),
-					PostgresUser:     pad(trimmed.PostgresUser, edge),
-					PostgresPassword: pad(trimmed.PostgresPassword, edge),
-					PostgresSSLMode:  pad(trimmed.PostgresSSLMode, edge),
-				}
+				cfg := trimmed
+				cfg.PostgresHost = pad(trimmed.PostgresHost, edge)
+				cfg.PostgresDBName = pad(trimmed.PostgresDBName, edge)
+				cfg.PostgresUser = pad(trimmed.PostgresUser, edge)
+				cfg.PostgresPassword = pad(trimmed.PostgresPassword, edge)
+				cfg.PostgresSSLMode = pad(trimmed.PostgresSSLMode, edge)
 
 				require.Equal(t, postgresURL(t, trimmed), postgresURL(t, cfg))
 			})
@@ -171,19 +153,11 @@ func TestConfigPostgresURLIgnoresASCIIWhitespaceAtEitherEnd(t *testing.T) {
 	}
 }
 
-func TestConfigPostgresURLKeepsWhitespaceInsideAValue(t *testing.T) {
-	cfg := Config{PostgresHost: "db.example.com", PostgresPort: 5433, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "s e\tc\nr\re\vt\fs", PostgresSSLMode: "disable"}
-
-	conn, err := pgx.ParseConfig(postgresURL(t, cfg))
-
-	require.NoError(t, err)
-	require.Equal(t, cfg.PostgresPassword, conn.Password)
-}
-
 func TestConfigPostgresURLCarriesASlashInTheDatabaseName(t *testing.T) {
 	for _, name := range []string{"/diode", "//diode", "dio/de", "diode/", "/"} {
 		t.Run(name, func(t *testing.T) {
-			cfg := Config{PostgresHost: "db.example.com", PostgresPort: 5433, PostgresDBName: name, PostgresUser: "diode", PostgresPassword: "secret", PostgresSSLMode: "disable"}
+			cfg := validConfig()
+			cfg.PostgresDBName = name
 
 			conn, err := pgx.ParseConfig(postgresURL(t, cfg))
 
@@ -191,4 +165,15 @@ func TestConfigPostgresURLCarriesASlashInTheDatabaseName(t *testing.T) {
 			require.Equal(t, name, conn.Database)
 		})
 	}
+}
+
+func validConfig() Config {
+	return Config{PostgresHost: "db.example.com", PostgresPort: 5433, PostgresDBName: "diode", PostgresUser: "diode", PostgresPassword: "secret", PostgresSSLMode: "disable"}
+}
+
+func postgresURL(t *testing.T, cfg Config) string {
+	t.Helper()
+	dsn, err := cfg.PostgresURL()
+	require.NoError(t, err)
+	return dsn
 }
