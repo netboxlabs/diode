@@ -147,9 +147,45 @@ services:
     expose:
       - "4444" # Public port
       - "4445" # Admin port
+    # Hydra reads its connection string as a URL, and docker compose cannot escape a value.
+    entrypoint: &hydra-entrypoint
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+
+        # Prints the value with every byte as %XX, so the user, password and path of the URL carry any character.
+        # The white space around the value goes first, because the reconciler and the init script drop it too.
+        urlencode() {
+          printf '%s' "$$1" | od -An -v -tx1 | tr -d ' \n' | sed -E 's/../%&/g; s/^(%(20|09|0[a-d]))+//; s/(%(20|09|0[a-d]))+$$//'
+        }
+
+        # Hydra's driver replaces an empty value with a default of its own.
+        require() {
+          if [ -z "$$2" ]; then
+            echo "hydra entrypoint: $$1 is empty" >&2
+            exit 1
+          fi
+        }
+
+        user=$$(urlencode "$$HYDRA_POSTGRES_USER")
+        password=$$(urlencode "$$HYDRA_POSTGRES_PASSWORD")
+        db_name=$$(urlencode "$$HYDRA_POSTGRES_DB_NAME")
+        require HYDRA_POSTGRES_USER "$$user"
+        require HYDRA_POSTGRES_DB_NAME "$$db_name"
+        require POSTGRES_HOST "$$POSTGRES_HOST"
+
+        export DSN="postgres://$${user}:$${password}@$${POSTGRES_HOST}:$${POSTGRES_PORT}/$${db_name}?sslmode=disable&max_conns=20&max_idle_conns=4"
+
+        exec hydra "$$@"
+      - hydra-entrypoint
     command: serve all --dev
     environment:
-      - DSN=postgres://${HYDRA_POSTGRES_USER}:${HYDRA_POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT:-5432}/${HYDRA_POSTGRES_DB_NAME}?sslmode=disable&max_conns=20&max_idle_conns=4
+      - HYDRA_POSTGRES_USER=${HYDRA_POSTGRES_USER}
+      - HYDRA_POSTGRES_PASSWORD=${HYDRA_POSTGRES_PASSWORD}
+      - HYDRA_POSTGRES_DB_NAME=${HYDRA_POSTGRES_DB_NAME}
+      - POSTGRES_HOST=${POSTGRES_HOST}
+      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
       - STRATEGIES_ACCESS_TOKEN=${HYDRA_STRATEGIES_ACCESS_TOKEN}
       - STRATEGIES_REFRESH_TOKEN=${HYDRA_STRATEGIES_REFRESH_TOKEN}
       - STRATEGIES_JWT_SCOPE_CLAIM=${HYDRA_STRATEGIES_JWT_SCOPE_CLAIM}
@@ -165,9 +201,14 @@ services:
   hydra-migrate:
     image: oryd/hydra:v26.2.0
     pull_policy: always
+    entrypoint: *hydra-entrypoint
     command: migrate sql up -e --yes
     environment:
-      - DSN=postgres://${HYDRA_POSTGRES_USER}:${HYDRA_POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT:-5432}/${HYDRA_POSTGRES_DB_NAME}?sslmode=disable&max_conns=20&max_idle_conns=4
+      - HYDRA_POSTGRES_USER=${HYDRA_POSTGRES_USER}
+      - HYDRA_POSTGRES_PASSWORD=${HYDRA_POSTGRES_PASSWORD}
+      - HYDRA_POSTGRES_DB_NAME=${HYDRA_POSTGRES_DB_NAME}
+      - POSTGRES_HOST=${POSTGRES_HOST}
+      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
       - URLS_SELF_ISSUER=${HYDRA_URLS_SELF_ISSUER}
       - SECRETS_SYSTEM=${HYDRA_SECRETS_SYSTEM_0}
     restart: on-failure

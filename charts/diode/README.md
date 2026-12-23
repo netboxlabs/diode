@@ -123,13 +123,14 @@ kubectl create secret generic diode-redis-secret --namespace $NAMESPACE \
   --from-literal=redis-password=$REDIS_PASSWORD
 ```
 
-- create a secret for Ory Hydra credentials in the `[NAMESPACE]` namespace:
+- create a secret for Ory Hydra credentials in the `[NAMESPACE]` namespace. Hydra reads `dsn` as a URL, so the password goes in with every byte percent-encoded:
 
 ```console
+HYDRA_DSN_PASSWORD=$(printf '%s' "$HYDRA_POSTGRES_PASSWORD" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g')
 kubectl create secret generic diode-hydra-secret --namespace $NAMESPACE \
   --from-literal=secretsCookie=$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32 | base64 | head -c 32) \
   --from-literal=secretsSystem=$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32 | base64 | head -c 32) \
-  --from-literal=dsn=postgres://hydra:$HYDRA_POSTGRES_PASSWORD@$POSTGRES_HOSTNAME:$POSTGRES_PORT/hydra
+  --from-literal="dsn=postgres://hydra:$HYDRA_DSN_PASSWORD@$POSTGRES_HOSTNAME:$POSTGRES_PORT/hydra"
 ```
 
 - generate client credentials for OAuth2 server (Ory Hydra):
