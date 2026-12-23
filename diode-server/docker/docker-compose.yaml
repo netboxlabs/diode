@@ -81,7 +81,7 @@ services:
     command:
       - sh
       - -c
-      - redis-server --appendonly yes --dir /data --save 60 1 --requirepass $$REDIS_PASSWORD --port $$REDIS_PORT
+      - redis-server --appendonly yes --dir /data --save 60 1 --requirepass "$$REDIS_PASSWORD" --port "$$REDIS_PORT"
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD}
       - REDIS_PORT=${REDIS_PORT}
