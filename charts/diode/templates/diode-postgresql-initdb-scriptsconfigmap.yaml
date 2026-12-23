@@ -36,6 +36,10 @@ data:
     export HYDRA_POSTGRES_USER HYDRA_POSTGRES_PASSWORD HYDRA_POSTGRES_DB_NAME
 
     psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB_NAME" <<-'EOSQL'
+        -- CREATE USER holds a password, so an error must not print its statement, here or in the server log.
+        \set VERBOSITY terse
+        SET log_min_error_statement = panic;
+
         -- psql quotes each value itself: :"name" as an identifier and :'name' as a string.
         \getenv diode_user DIODE_POSTGRES_USER
         \getenv diode_password DIODE_POSTGRES_PASSWORD
@@ -45,7 +49,6 @@ data:
         \getenv hydra_db HYDRA_POSTGRES_DB_NAME
 
         -- The services drop the white space around a value, so the roles and databases take the same names.
-        -- Each statement holds one value, so an error cannot print another value.
         SELECT btrim(:'diode_user', E' \t\n\x0b\f\r') AS diode_user \gset
         SELECT btrim(:'diode_password', E' \t\n\x0b\f\r') AS diode_password \gset
         SELECT btrim(:'diode_db', E' \t\n\x0b\f\r') AS diode_db \gset

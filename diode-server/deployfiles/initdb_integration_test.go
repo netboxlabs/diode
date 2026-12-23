@@ -45,6 +45,12 @@ func padded(value string) string {
 	return " \t" + value + " \r\n"
 }
 
+// rolesThatCannotBeCreated makes the init fail part way: the Diode role is created, then the Hydra role exists already.
+func rolesThatCannotBeCreated() (diode, hydra role) {
+	return role{user: "diode", password: "TOPSECRET-diode", dbName: "diode"},
+		role{user: "postgres", password: "TOPSECRET-hydra", dbName: "hydra"}
+}
+
 // The init scripts create the roles and databases that the reconciler then opens through PostgresURL,
 // so both sides must read one configured value the same way, outer white space included.
 func TestComposeInitScriptCreatesWhatPostgresURLConnectsTo(t *testing.T) {
@@ -76,6 +82,26 @@ func TestChartInitScriptCreatesWhatPostgresURLConnectsTo(t *testing.T) {
 	require.NoError(t, err, "the init script must finish for PostgreSQL to start")
 	t.Run("diode", func(t *testing.T) { requireLogin(t, ctr, diode) })
 	t.Run("hydra", func(t *testing.T) { requireLogin(t, ctr, hydra) })
+}
+
+// PostgreSQL and psql print the failed statement by default, and CREATE USER holds the password.
+func TestInitScriptErrorDoesNotPrintAPassword(t *testing.T) {
+	diode, hydra := rolesThatCannotBeCreated()
+	requests := map[string]func() testcontainers.ContainerRequest{
+		"compose": func() testcontainers.ContainerRequest { return composePostgresRequest(t, diode, hydra) },
+		"chart":   func() testcontainers.ContainerRequest { return chartPostgresRequest(t, diode, hydra) },
+	}
+
+	for name, request := range requests {
+		t.Run(name, func(t *testing.T) {
+			ctr, err := startPostgres(t, request(), hasStopped())
+
+			require.NoError(t, err)
+			logs := readLogs(t, ctr)
+			require.Contains(t, logs, `role "postgres" already exists`, "the cause is in the log")
+			require.NotContains(t, logs, "TOPSECRET")
+		})
+	}
 }
 
 // composePostgres is the postgres service as the compose file wires it, with $$ already turned into $ as compose does.
@@ -166,6 +192,10 @@ func acceptsConnections() wait.Strategy {
 	return wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(time.Minute)
 }
 
+func hasStopped() wait.Strategy {
+	return wait.ForExit().WithExitTimeout(time.Minute)
+}
+
 // startPostgres starts the request in the PostgreSQL image of the compose file and removes the container after the test.
 func startPostgres(t *testing.T, request testcontainers.ContainerRequest, started wait.Strategy) (testcontainers.Container, error) {
 	t.Helper()
@@ -183,6 +213,18 @@ func startPostgres(t *testing.T, request testcontainers.ContainerRequest, starte
 		}
 	})
 	return ctr, err
+}
+
+func readLogs(t *testing.T, ctr testcontainers.Container) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	reader, err := ctr.Logs(ctx)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, reader.Close()) }()
+	logs, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	return string(logs)
 }
 
 func requireLogin(t *testing.T, ctr testcontainers.Container, configured role) {
