@@ -44,7 +44,10 @@ func main() {
 	defer s.Recover(sentry.CurrentHub())
 
 	var cfg reconciler.Config
-	envconfig.MustProcess("", &cfg)
+	if err := envconfig.Process("", &cfg); err != nil {
+		s.Logger().Error("failed to load the reconciler configuration", "error", err)
+		os.Exit(1)
+	}
 
 	if cfg.PProfAddr != "" {
 		go pprof.Listen(ctx, s.Logger(), cfg.PProfAddr)
