@@ -172,6 +172,11 @@ services:
       - |
         set -eu
 
+        # A DSN from an override file wins, as it did when this file set DSN itself.
+        if [ -n "$${DSN:-}" ]; then
+          exec hydra "$$@"
+        fi
+
         # Prints the value with every byte as %XX, so the user, password and path of the URL carry any character.
         # The white space around the value goes first, because the reconciler and the init script drop it too.
         urlencode() {

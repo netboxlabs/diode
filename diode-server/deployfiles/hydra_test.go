@@ -77,6 +77,28 @@ func TestComposeHydraEntrypointRejectsAnEmptyUserOrDatabaseName(t *testing.T) {
 	}
 }
 
+// An override file can point Hydra at another PostgreSQL by setting DSN, as it could when this file set DSN itself.
+func TestComposeHydraEntrypointKeepsADSNFromAnOverrideFile(t *testing.T) {
+	override := "postgres://ext:pw@managed.example:5432/ext?sslmode=require"
+
+	for _, name := range []string{"hydra", "hydra-migrate"} {
+		t.Run(name, func(t *testing.T) {
+			service := composeHydraService(t, name)
+			service.Environment = append(service.Environment, "DSN="+override)
+			configured := map[string]string{
+				"HYDRA_POSTGRES_USER": "hydra", "HYDRA_POSTGRES_PASSWORD": "secret", "HYDRA_POSTGRES_DB_NAME": "hydra",
+				"POSTGRES_HOST": "postgres", "POSTGRES_PORT": "5432", "DSN": override,
+			}
+
+			dsn, args, err := runHydraEntrypoint(t, service, configured)
+
+			require.NoError(t, err)
+			require.Equal(t, override, dsn)
+			require.Equal(t, "migrate sql up", args)
+		})
+	}
+}
+
 func composeHydraService(t *testing.T, name string) composeService {
 	t.Helper()
 	source, err := os.ReadFile(composeFile)
