@@ -25,7 +25,7 @@ import (
 const (
 	chartInitTemplate = "../../charts/diode/templates/diode-postgresql-initdb-scriptsconfigmap.yaml"
 	chartSecretsDir   = "/opt/bitnami/postgresql/secrets"
-	initScriptPath    = "/docker-entrypoint-initdb.d/01-init-databases.sh"
+	chartScriptPath   = "/docker-entrypoint-initdb.d/init_diode_databases.sh"
 )
 
 type role struct{ user, password, dbName string }
@@ -48,24 +48,18 @@ func padded(value string) string {
 // The init scripts create the roles and databases that the reconciler then opens through PostgresURL,
 // so both sides must read one configured value the same way, outer white space included.
 func TestComposeInitScriptCreatesWhatPostgresURLConnectsTo(t *testing.T) {
-	roles := map[string]role{"DIODE": hardRole("diode"), "HYDRA": hardRole("hydra")}
-	env := map[string]string{"POSTGRES_USER": "postgres", "POSTGRES_PASSWORD": "admin"}
-	for prefix, configured := range roles {
-		env[prefix+"_POSTGRES_USER"] = padded(configured.user)
-		env[prefix+"_POSTGRES_PASSWORD"] = padded(configured.password)
-		env[prefix+"_POSTGRES_DB_NAME"] = padded(configured.dbName)
-	}
+	diode, hydra := hardRole("diode"), hardRole("hydra")
 
-	ctr := startPostgres(t, env, containerFile(composeInitScript(t), initScriptPath, 0o755))
+	ctr, err := startPostgres(t, composePostgresRequest(t, diode, hydra), acceptsConnections())
 
-	for prefix, configured := range roles {
-		t.Run(prefix, func(t *testing.T) { requireLogin(t, ctr, configured) })
-	}
+	require.NoError(t, err, "the init script must finish for PostgreSQL to start")
+	t.Run("diode", func(t *testing.T) { requireLogin(t, ctr, diode) })
+	t.Run("hydra", func(t *testing.T) { requireLogin(t, ctr, hydra) })
 	t.Run("health check", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		exitCode, output, err := ctr.Exec(ctx, []string{"sh", "-c", composePostgresHealthCheck(t)}, tcexec.Multiplexed())
+		exitCode, output, err := ctr.Exec(ctx, []string{"sh", "-c", readComposePostgres(t).Healthcheck.Test}, tcexec.Multiplexed())
 
 		require.NoError(t, err)
 		report, err := io.ReadAll(output)
@@ -75,62 +69,79 @@ func TestComposeInitScriptCreatesWhatPostgresURLConnectsTo(t *testing.T) {
 }
 
 func TestChartInitScriptCreatesWhatPostgresURLConnectsTo(t *testing.T) {
-	roles := map[string]role{"diode": hardRole("diode"), "hydra": hardRole("hydra")}
-	secrets := map[string]string{"postgres-username": "postgres", "postgres-database": "postgres", "postgres-password": "admin"}
-	for name, configured := range roles {
-		secrets[name+"-username"] = padded(configured.user)
-		secrets[name+"-password"] = padded(configured.password)
-		secrets[name+"-database"] = padded(configured.dbName)
-	}
-	files := []testcontainers.ContainerFile{containerFile(chartInitScript(t), initScriptPath, 0o755)}
-	for name, value := range secrets {
-		files = append(files, containerFile(value+"\n", chartSecretsDir+"/"+name, 0o644))
-	}
+	diode, hydra := hardRole("diode"), hardRole("hydra")
 
-	ctr := startPostgres(t, map[string]string{"POSTGRES_USER": "postgres", "POSTGRES_PASSWORD": "admin"}, files...)
+	ctr, err := startPostgres(t, chartPostgresRequest(t, diode, hydra), acceptsConnections())
 
-	for name, configured := range roles {
-		t.Run(name, func(t *testing.T) { requireLogin(t, ctr, configured) })
-	}
+	require.NoError(t, err, "the init script must finish for PostgreSQL to start")
+	t.Run("diode", func(t *testing.T) { requireLogin(t, ctr, diode) })
+	t.Run("hydra", func(t *testing.T) { requireLogin(t, ctr, hydra) })
 }
 
-// composeInitScript returns the script that the compose file hands the postgres service in POSTGRES_INIT_SCRIPT.
-func composeInitScript(t *testing.T) string {
-	t.Helper()
-	source, err := os.ReadFile(composeFile)
-	require.NoError(t, err)
-	var compose struct {
-		Services map[string]composeService `yaml:"services"`
-	}
-	require.NoError(t, yaml.Unmarshal(source, &compose))
-	for _, variable := range compose.Services["postgres"].Environment {
-		if script, found := strings.CutPrefix(variable, "POSTGRES_INIT_SCRIPT="); found {
-			// Compose turns $$ into $ before it starts the container.
-			return strings.ReplaceAll(script, "$$", "$")
-		}
-	}
-	require.Fail(t, "the postgres service sets no POSTGRES_INIT_SCRIPT")
-	return ""
+// composePostgres is the postgres service as the compose file wires it, with $$ already turned into $ as compose does.
+type composePostgres struct {
+	Command     []string `yaml:"command"`
+	Environment []string `yaml:"environment"`
+	Healthcheck struct {
+		Test string `yaml:"test"`
+	} `yaml:"healthcheck"`
 }
 
-// composePostgresHealthCheck returns the shell command that decides whether the postgres service is healthy.
-func composePostgresHealthCheck(t *testing.T) string {
+func readComposePostgres(t *testing.T) composePostgres {
 	t.Helper()
 	source, err := os.ReadFile(composeFile)
 	require.NoError(t, err)
 	var compose struct {
 		Services struct {
-			Postgres struct {
-				Healthcheck struct {
-					Test string `yaml:"test"`
-				} `yaml:"healthcheck"`
-			} `yaml:"postgres"`
+			Postgres composePostgres `yaml:"postgres"`
 		} `yaml:"services"`
 	}
-	require.NoError(t, yaml.Unmarshal(source, &compose))
-	require.NotEmpty(t, compose.Services.Postgres.Healthcheck.Test)
-	// Compose turns $$ into $ before it starts the container.
-	return strings.ReplaceAll(compose.Services.Postgres.Healthcheck.Test, "$$", "$")
+	require.NoError(t, yaml.Unmarshal([]byte(strings.ReplaceAll(string(source), "$$", "$")), &compose))
+	service := compose.Services.Postgres
+	require.NotEmpty(t, service.Command)
+	require.NotEmpty(t, service.Healthcheck.Test)
+	return service
+}
+
+// composePostgresRequest runs the service's own command with the variables it declares, so the init script
+// reaches the container the way compose hands it over.
+func composePostgresRequest(t *testing.T, diode, hydra role) testcontainers.ContainerRequest {
+	t.Helper()
+	service := readComposePostgres(t)
+	configured := map[string]string{
+		"POSTGRES_USER": "postgres", "POSTGRES_PASSWORD": "admin",
+		"DIODE_POSTGRES_USER": padded(diode.user), "DIODE_POSTGRES_PASSWORD": padded(diode.password), "DIODE_POSTGRES_DB_NAME": padded(diode.dbName),
+		"HYDRA_POSTGRES_USER": padded(hydra.user), "HYDRA_POSTGRES_PASSWORD": padded(hydra.password), "HYDRA_POSTGRES_DB_NAME": padded(hydra.dbName),
+	}
+	env := map[string]string{}
+	for _, variable := range service.Environment {
+		key, value, _ := strings.Cut(variable, "=")
+		if key == "POSTGRES_INIT_SCRIPT" {
+			env[key] = value
+		} else if value, found := configured[key]; found {
+			env[key] = value
+		}
+	}
+	require.Contains(t, env, "POSTGRES_INIT_SCRIPT")
+	return testcontainers.ContainerRequest{Cmd: service.Command, Env: env}
+}
+
+// chartPostgresRequest mounts the chart's script and the secret files it reads.
+func chartPostgresRequest(t *testing.T, diode, hydra role) testcontainers.ContainerRequest {
+	t.Helper()
+	secrets := map[string]string{
+		"postgres-username": "postgres", "postgres-database": "postgres", "postgres-password": "admin",
+		"diode-username": padded(diode.user), "diode-password": padded(diode.password), "diode-database": padded(diode.dbName),
+		"hydra-username": padded(hydra.user), "hydra-password": padded(hydra.password), "hydra-database": padded(hydra.dbName),
+	}
+	files := []testcontainers.ContainerFile{containerFile(chartInitScript(t), chartScriptPath, 0o755)}
+	for name, value := range secrets {
+		files = append(files, containerFile(value+"\n", chartSecretsDir+"/"+name, 0o644))
+	}
+	return testcontainers.ContainerRequest{
+		Env:   map[string]string{"POSTGRES_USER": "postgres", "POSTGRES_PASSWORD": "admin"},
+		Files: files,
+	}
 }
 
 // chartInitScript returns the script that the chart template holds, as the ConfigMap mount presents it.
@@ -150,29 +161,28 @@ func containerFile(content, path string, mode int64) testcontainers.ContainerFil
 	return testcontainers.ContainerFile{Reader: strings.NewReader(content), ContainerFilePath: path, FileMode: mode}
 }
 
-func startPostgres(t *testing.T, env map[string]string, files ...testcontainers.ContainerFile) testcontainers.Container {
+// acceptsConnections waits for the second start: the image starts PostgreSQL once for the init and once to serve.
+func acceptsConnections() wait.Strategy {
+	return wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(time.Minute)
+}
+
+// startPostgres starts the request in the PostgreSQL image of the compose file and removes the container after the test.
+func startPostgres(t *testing.T, request testcontainers.ContainerRequest, started wait.Strategy) (testcontainers.Container, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	request.Image = "postgres:16-alpine"
+	request.ExposedPorts = []string{"5432/tcp"}
+	request.WaitingFor = started
 
-	ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "postgres:16-alpine",
-			ExposedPorts: []string{"5432/tcp"},
-			Env:          env,
-			Files:        files,
-			WaitingFor:   wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(time.Minute),
-		},
-		Started: true,
-	})
+	ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ContainerRequest: request, Started: true})
 
 	t.Cleanup(func() {
 		if ctr != nil {
 			require.NoError(t, testcontainers.TerminateContainer(ctr))
 		}
 	})
-	require.NoError(t, err, "the init script must finish for PostgreSQL to start")
-	return ctr
+	return ctr, err
 }
 
 func requireLogin(t *testing.T, ctr testcontainers.Container, configured role) {

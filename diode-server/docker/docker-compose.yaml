@@ -137,12 +137,14 @@ services:
             CREATE DATABASE :"hydra_db" OWNER :"hydra_user";
             GRANT ALL PRIVILEGES ON DATABASE :"hydra_db" TO :"hydra_user";
         EOSQL
-    command: |
-      sh -c "
-        echo \"$$POSTGRES_INIT_SCRIPT\" > /docker-entrypoint-initdb.d/01-init-databases.sh && \
-        chmod +x /docker-entrypoint-initdb.d/01-init-databases.sh && \
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        printf '%s\n' "$$POSTGRES_INIT_SCRIPT" > /docker-entrypoint-initdb.d/01-init-databases.sh
+        chmod +x /docker-entrypoint-initdb.d/01-init-databases.sh
         docker-entrypoint.sh postgres
-      "
     ports: [ ]
     healthcheck:
       # No -d: pg_isready reads a database name with = in it as a list of connection settings.
