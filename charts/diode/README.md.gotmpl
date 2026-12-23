@@ -106,26 +106,26 @@ POSTGRES_PORT=<postgresql-port>
 kubectl create secret generic diode-postgresql-secret --namespace $NAMESPACE \
   --from-literal=postgres-database=postgres \
   --from-literal=postgres-username=postgres \
-  --from-literal=postgres-password=$POSTGRES_PASSWORD \
+  --from-literal="postgres-password=$POSTGRES_PASSWORD" \
   --from-literal=diode-database=diode \
   --from-literal=diode-username=diode \
-  --from-literal=diode-password=$DIODE_POSTGRES_PASSWORD \
+  --from-literal="diode-password=$DIODE_POSTGRES_PASSWORD" \
   --from-literal=hydra-database=hydra \
   --from-literal=hydra-username=hydra \
-  --from-literal=hydra-password=$HYDRA_POSTGRES_PASSWORD
+  --from-literal="hydra-password=$HYDRA_POSTGRES_PASSWORD"
 ```
 
 - create a secret for Redis credentials in the `[NAMESPACE]` namespace:
 
 ```console
 kubectl create secret generic diode-redis-secret --namespace $NAMESPACE \
-  --from-literal=redis-password=$REDIS_PASSWORD
+  --from-literal="redis-password=$REDIS_PASSWORD"
 ```
 
-- create a secret for Ory Hydra credentials in the `[NAMESPACE]` namespace. Hydra reads `dsn` as a URL, so the password goes in with every byte percent-encoded:
+- create a secret for Ory Hydra credentials in the `[NAMESPACE]` namespace. Hydra reads `dsn` as a URL, so the password goes in with every byte percent-encoded. The white space around it is dropped, as the database init script drops it:
 
 ```console
-HYDRA_DSN_PASSWORD=$(printf '%s' "$HYDRA_POSTGRES_PASSWORD" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g')
+HYDRA_DSN_PASSWORD=$(printf '%s' "$HYDRA_POSTGRES_PASSWORD" | od -An -v -tx1 | tr -d ' \n' | sed -E 's/../%&/g; s/^(%(20|09|0[a-d]))+//; s/(%(20|09|0[a-d]))+$//')
 kubectl create secret generic diode-hydra-secret --namespace $NAMESPACE \
   --from-literal=secretsCookie=$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32 | base64 | head -c 32) \
   --from-literal=secretsSystem=$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32 | base64 | head -c 32) \
@@ -151,15 +151,15 @@ kubectl create secret generic diode-auth-oauth2-secret --namespace $NAMESPACE \
 
 ```console
 kubectl create secret generic diode-ingester-secret --namespace $NAMESPACE \
-  --from-literal=REDIS_PASSWORD=$REDIS_PASSWORD
+  --from-literal="REDIS_PASSWORD=$REDIS_PASSWORD"
 ```
 
 - create a secret for the Diode Reconciler service:
 
 ```console
 kubectl create secret generic diode-reconciler-secret --namespace $NAMESPACE \
-  --from-literal=REDIS_PASSWORD=$REDIS_PASSWORD \
-  --from-literal=POSTGRES_PASSWORD=$DIODE_POSTGRES_PASSWORD \
+  --from-literal="REDIS_PASSWORD=$REDIS_PASSWORD" \
+  --from-literal="POSTGRES_PASSWORD=$DIODE_POSTGRES_PASSWORD" \
   --from-literal=DIODE_TO_NETBOX_CLIENT_SECRET=$(jq -r '.[] | select(.client_id == "diode-to-netbox") | .client_secret' <YOUR_PATH>/client-credentials.json)
 ```
 
