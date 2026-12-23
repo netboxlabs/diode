@@ -1,6 +1,7 @@
 package reconciler
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -138,6 +139,35 @@ func TestConfigPostgresURLRejectsAnEmptyRequiredValue(t *testing.T) {
 			require.ErrorContains(t, err, variable)
 		}
 	})
+}
+
+// An unset POSTGRES_PORT is read as 0.
+func TestConfigPostgresURLRejectsAPortOutsideTheTCPRange(t *testing.T) {
+	for _, port := range []int{0, -1, 65536} {
+		t.Run(strconv.Itoa(port), func(t *testing.T) {
+			cfg := validConfig()
+			cfg.PostgresPort = port
+
+			dsn, err := cfg.PostgresURL()
+
+			require.Empty(t, dsn)
+			require.ErrorContains(t, err, "POSTGRES_PORT")
+			require.ErrorContains(t, err, strconv.Itoa(port))
+			require.NotContains(t, err.Error(), "secret")
+		})
+	}
+
+	for _, port := range []int{1, 65535} {
+		t.Run(strconv.Itoa(port), func(t *testing.T) {
+			cfg := validConfig()
+			cfg.PostgresPort = port
+
+			conn, err := pgx.ParseConfig(postgresURL(t, cfg))
+
+			require.NoError(t, err)
+			require.EqualValues(t, port, conn.Port)
+		})
+	}
 }
 
 // pgx's key=value form drops ASCII whitespace at either end of an unquoted value, so a value that

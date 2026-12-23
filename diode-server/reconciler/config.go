@@ -71,6 +71,9 @@ type Config struct {
 // An empty host, user or database name is an error. Each would otherwise fall back to a default
 // (localhost, the OS user, the database named after the user), and the reconciler would migrate
 // whatever database that reached.
+//
+// A port outside 1 to 65535 is an error. An unset POSTGRES_PORT is read as 0, which pgx rejects
+// only when the reconciler migrates or connects.
 func (c Config) PostgresURL() (string, error) {
 	host := trimASCIISpace(c.PostgresHost)
 	user := trimASCIISpace(c.PostgresUser)
@@ -88,6 +91,9 @@ func (c Config) PostgresURL() (string, error) {
 	}
 	if len(empty) > 0 {
 		return "", fmt.Errorf("PostgreSQL connection settings are empty, set each one: %s", strings.Join(empty, ", "))
+	}
+	if c.PostgresPort < 1 || c.PostgresPort > 65535 {
+		return "", fmt.Errorf("POSTGRES_PORT is %d, set a port from 1 to 65535", c.PostgresPort)
 	}
 
 	return (&url.URL{
