@@ -72,6 +72,9 @@ type Config struct {
 // (localhost, the OS user, the database named after the user), and the reconciler would migrate
 // whatever database that reached.
 //
+// An empty SSL mode is sent as prefer. pgx reads a missing mode that way, so naming it changes no
+// install: rejecting it would stop an install that works, and disable would turn its TLS off.
+//
 // A port outside 1 to 65535 is an error. An unset POSTGRES_PORT is read as 0, which pgx rejects
 // only when the reconciler migrates or connects.
 func (c Config) PostgresURL() (string, error) {
@@ -96,6 +99,11 @@ func (c Config) PostgresURL() (string, error) {
 		return "", fmt.Errorf("POSTGRES_PORT is %d, set a port from 1 to 65535", c.PostgresPort)
 	}
 
+	sslMode := trimASCIISpace(c.PostgresSSLMode)
+	if sslMode == "" {
+		sslMode = "prefer"
+	}
+
 	return (&url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword(user, trimASCIISpace(c.PostgresPassword)),
@@ -103,7 +111,7 @@ func (c Config) PostgresURL() (string, error) {
 			"host":    {host},
 			"port":    {strconv.Itoa(c.PostgresPort)},
 			"dbname":  {dbName},
-			"sslmode": {trimASCIISpace(c.PostgresSSLMode)},
+			"sslmode": {sslMode},
 		}.Encode(),
 	}).String(), nil
 }

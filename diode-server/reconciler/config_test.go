@@ -72,6 +72,28 @@ func TestConfigPostgresURLAppliesTheSSLMode(t *testing.T) {
 	require.Empty(t, conn.Fallbacks, "require has no fallback, prefer and an unset mode fall back to plain text")
 }
 
+// An unset POSTGRES_SSL_MODE defaults to disable. One that is set but empty has always reached
+// pgx as no mode at all, which pgx reads as prefer.
+func TestConfigPostgresURLReadsAnEmptySSLModeAsPrefer(t *testing.T) {
+	prefer := validConfig()
+	prefer.PostgresSSLMode = "prefer"
+
+	for name, empty := range map[string]string{"empty": "", "only whitespace": " \t\n"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := validConfig()
+			cfg.PostgresSSLMode = empty
+
+			require.Equal(t, postgresURL(t, prefer), postgresURL(t, cfg))
+		})
+	}
+
+	conn, err := pgx.ParseConfig(postgresURL(t, prefer))
+
+	require.NoError(t, err)
+	require.NotNil(t, conn.TLSConfig)
+	require.Len(t, conn.Fallbacks, 1, "prefer tries TLS first and falls back to plain text")
+}
+
 func TestConfigPostgresURLCarriesTheHostAsConfigured(t *testing.T) {
 	hosts := []string{"db.example.com", "10.0.0.5", "::1", "fe80::1%eth0", "/var/run/postgresql", "/cloudsql/proj:region:inst"}
 
