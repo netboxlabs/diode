@@ -6,10 +6,16 @@ on:
     paths:
       - "diode-server/**"
       - "!diode-server/docker/**"
+      # diode-server/deployfiles tests these two files
+      - "diode-server/docker/docker-compose.yaml"
+      - "charts/diode/scripts/quickstart.sh"
   pull_request:
     paths:
       - "diode-server/**"
       - "!diode-server/docker/**"
+      # diode-server/deployfiles tests these two files
+      - "diode-server/docker/docker-compose.yaml"
+      - "charts/diode/scripts/quickstart.sh"
 
 concurrency:
   group: ${{ github.workflow }}
