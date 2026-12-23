@@ -1,6 +1,7 @@
 package tls
 
 import (
+	"net"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -119,6 +120,28 @@ func TestNewRedisOptions(t *testing.T) {
 			} else {
 				assert.Nil(t, opts.TLSConfig, "TLSConfig should be nil when TLS is disabled")
 			}
+		})
+	}
+}
+
+// go-redis dials Addr, so an IPv6 host must be in brackets. A host that already has them keeps working.
+func TestNewRedisOptionsBuildsAnAddressThatDials(t *testing.T) {
+	hosts := map[string]string{
+		"redis.example.com": "redis.example.com:6380",
+		"10.0.0.5":          "10.0.0.5:6380",
+		"::1":               "[::1]:6380",
+		"[::1]":             "[::1]:6380",
+		"fe80::1%eth0":      "[fe80::1%eth0]:6380",
+	}
+
+	for host, wantAddr := range hosts {
+		t.Run(host, func(t *testing.T) {
+			opts, err := NewRedisOptions(RedisParams{Host: host, Port: "6380", TLS: &Config{}})
+
+			require.NoError(t, err)
+			require.Equal(t, wantAddr, opts.Addr)
+			_, _, err = net.SplitHostPort(opts.Addr)
+			require.NoError(t, err)
 		})
 	}
 }
