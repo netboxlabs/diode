@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -48,6 +50,34 @@ func TestReconcilerExitsNonZeroOnAnInvalidConfigValue(t *testing.T) {
 			require.Contains(t, output, tt.variable)
 		})
 	}
+}
+
+// With migrations off, nothing else opens a PostgreSQL connection before the reconciler serves.
+func TestReconcilerExitsNonZeroWhenPostgresDoesNotAnswer(t *testing.T) {
+	redisServer := miniredis.RunT(t)
+	env := validEnv()
+	env["REDIS_HOST"] = redisServer.Host()
+	env["REDIS_PORT"] = redisServer.Port()
+	env["MIGRATION_ENABLED"] = "false"
+	env["POSTGRES_PORT"] = closedPort(t)
+
+	exitCode, output := runReconciler(t, env)
+
+	require.Equal(t, 1, exitCode, output)
+	require.Contains(t, output, "failed to connect to postgres database")
+	require.NotContains(t, output, "secret")
+}
+
+// closedPort returns a local TCP port that refuses connections.
+func closedPort(t *testing.T) string {
+	t.Helper()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	require.NoError(t, listener.Close())
+	return port
 }
 
 func validEnv() map[string]string {

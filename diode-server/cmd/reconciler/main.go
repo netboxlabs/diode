@@ -135,6 +135,13 @@ func main() {
 	}
 	defer dbPool.Close()
 
+	// pgxpool.New opens no connection, and with migrations off nothing else has opened one.
+	if err := dbPool.Ping(ctx); err != nil {
+		s.Logger().Error("failed to connect to postgres database", "error", err)
+		metricRecorder.RecordServiceStartupAttempt(ctx, false)
+		os.Exit(1)
+	}
+
 	repository := postgres.NewRepository(dbPool)
 
 	// Initialize graph Service if graph DB feature is enabled
