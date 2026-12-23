@@ -88,6 +88,21 @@ func TestConfigPostgresURLCarriesTheHostAsConfigured(t *testing.T) {
 	}
 }
 
+// A comma in the host is pgx's list of hosts to try in order. An install that lists a standby
+// must keep both.
+func TestConfigPostgresURLKeepsAHostList(t *testing.T) {
+	cfg := validConfig()
+	cfg.PostgresHost = "a.example.com,b.example.com"
+
+	conn, err := pgx.ParseConfig(postgresURL(t, cfg))
+
+	require.NoError(t, err)
+	require.Equal(t, "a.example.com", conn.Host)
+	require.Len(t, conn.Fallbacks, 1)
+	require.Equal(t, "b.example.com", conn.Fallbacks[0].Host)
+	require.EqualValues(t, 5433, conn.Fallbacks[0].Port)
+}
+
 func TestConfigPostgresURLRejectsAnEmptyRequiredValue(t *testing.T) {
 	complete := validConfig()
 	variables := map[string]func(*Config, string){
