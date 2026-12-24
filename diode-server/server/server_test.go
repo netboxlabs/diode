@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,6 +15,37 @@ import (
 	"github.com/netboxlabs/diode/diode-server/server"
 	"github.com/netboxlabs/diode/diode-server/version"
 )
+
+const panicInMainEnv = "DIODE_SERVER_TEST_PANIC_IN_MAIN"
+
+// TestMain lets a test start this binary again as a service whose main panics, so the test reads a real exit code.
+func TestMain(m *testing.M) {
+	if os.Getenv(panicInMainEnv) == "1" {
+		panicInMain()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// panicInMain does what each service's main does: it defers Recover first, and then it panics.
+func panicInMain() {
+	s := server.New(context.Background(), "diode-test-server", version.Release())
+	defer s.Recover(nil)
+
+	panic("the config is broken")
+}
+
+func TestRecoverExitsNonZeroAfterAPanicInMain(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), os.Args[0])
+	cmd.Env = []string{panicInMainEnv + "=1"}
+
+	output, err := cmd.CombinedOutput()
+
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr, string(output))
+	require.Equal(t, 1, exitErr.ExitCode(), string(output))
+	require.Contains(t, string(output), "the config is broken")
+}
 
 func TestNewServer(t *testing.T) {
 	tests := []struct {
@@ -158,6 +190,11 @@ func TestRun(t *testing.T) {
 			component: &FailingComponent{},
 			err:       fmt.Errorf("start failed"),
 		},
+		{
+			desc:      "running a server with the PanickingComponent",
+			component: &PanickingComponent{},
+			err:       fmt.Errorf("component panicking panicked: start panicked"),
+		},
 	}
 
 	for _, tt := range tests {
@@ -191,7 +228,10 @@ func (c *NoopComponent) Stop() error {
 	return nil
 }
 
-type FailingComponent struct{}
+type (
+	FailingComponent   struct{}
+	PanickingComponent struct{}
+)
 
 func (c *FailingComponent) Name() string {
 	return "failing"
@@ -203,4 +243,16 @@ func (c *FailingComponent) Start(_ context.Context) error {
 
 func (c *FailingComponent) Stop() error {
 	return errors.New("stop failed")
+}
+
+func (c *PanickingComponent) Name() string {
+	return "panicking"
+}
+
+func (c *PanickingComponent) Start(_ context.Context) error {
+	panic("start panicked")
+}
+
+func (c *PanickingComponent) Stop() error {
+	return nil
 }

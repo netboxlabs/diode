@@ -31,16 +31,40 @@ data:
     HYDRA_POSTGRES_PASSWORD=$(cat /opt/bitnami/postgresql/secrets/hydra-password)
     HYDRA_POSTGRES_DB_NAME=$(cat /opt/bitnami/postgresql/secrets/hydra-database)
 
-    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB_NAME" <<-EOSQL
-        -- diode
-        CREATE USER ${DIODE_POSTGRES_USER} WITH PASSWORD '${DIODE_POSTGRES_PASSWORD}';
-        CREATE DATABASE ${DIODE_POSTGRES_DB_NAME} OWNER ${DIODE_POSTGRES_USER};
-        GRANT ALL PRIVILEGES ON DATABASE ${DIODE_POSTGRES_DB_NAME} TO ${DIODE_POSTGRES_USER};
+    # psql reads these from the environment
+    export DIODE_POSTGRES_USER DIODE_POSTGRES_PASSWORD DIODE_POSTGRES_DB_NAME
+    export HYDRA_POSTGRES_USER HYDRA_POSTGRES_PASSWORD HYDRA_POSTGRES_DB_NAME
 
-        -- hydra
-        CREATE USER ${HYDRA_POSTGRES_USER} WITH PASSWORD '${HYDRA_POSTGRES_PASSWORD}';
-        CREATE DATABASE ${HYDRA_POSTGRES_DB_NAME} OWNER ${HYDRA_POSTGRES_USER};
-        GRANT ALL PRIVILEGES ON DATABASE ${HYDRA_POSTGRES_DB_NAME} TO ${HYDRA_POSTGRES_USER};
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB_NAME" <<-'EOSQL'
+        -- CREATE USER holds a password, so an error must not print its statement, here or in the server log.
+        \set VERBOSITY terse
+        SET log_min_error_statement = panic;
+
+        -- psql quotes each value itself: :"name" as an identifier and :'name' as a string.
+        \getenv diode_user DIODE_POSTGRES_USER
+        \getenv diode_password DIODE_POSTGRES_PASSWORD
+        \getenv diode_db DIODE_POSTGRES_DB_NAME
+        \getenv hydra_user HYDRA_POSTGRES_USER
+        \getenv hydra_password HYDRA_POSTGRES_PASSWORD
+        \getenv hydra_db HYDRA_POSTGRES_DB_NAME
+
+        -- The services drop the white space around a value, so the roles and databases take the same names.
+        SELECT btrim(:'diode_user', E' \t\n\x0b\f\r') AS diode_user \gset
+        SELECT btrim(:'diode_password', E' \t\n\x0b\f\r') AS diode_password \gset
+        SELECT btrim(:'diode_db', E' \t\n\x0b\f\r') AS diode_db \gset
+        SELECT btrim(:'hydra_user', E' \t\n\x0b\f\r') AS hydra_user \gset
+        SELECT btrim(:'hydra_password', E' \t\n\x0b\f\r') AS hydra_password \gset
+        SELECT btrim(:'hydra_db', E' \t\n\x0b\f\r') AS hydra_db \gset
+
+        -- Diode
+        CREATE USER :"diode_user" WITH PASSWORD :'diode_password';
+        CREATE DATABASE :"diode_db" OWNER :"diode_user";
+        GRANT ALL PRIVILEGES ON DATABASE :"diode_db" TO :"diode_user";
+
+        -- Hydra
+        CREATE USER :"hydra_user" WITH PASSWORD :'hydra_password';
+        CREATE DATABASE :"hydra_db" OWNER :"hydra_user";
+        GRANT ALL PRIVILEGES ON DATABASE :"hydra_db" TO :"hydra_user";
     EOSQL
 
     echo "Users and databases initialized successfully" 

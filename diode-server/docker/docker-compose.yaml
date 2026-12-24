@@ -81,7 +81,7 @@ services:
     command:
       - sh
       - -c
-      - redis-server --appendonly yes --dir /data --save 60 1 --requirepass $$REDIS_PASSWORD --port $$REDIS_PORT
+      - redis-server --appendonly yes --dir /data --save 60 1 --requirepass "$$REDIS_PASSWORD" --port "$$REDIS_PORT"
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD}
       - REDIS_PORT=${REDIS_PORT}
@@ -107,28 +107,63 @@ services:
 
         set -euo pipefail
 
+        # The image skips this script when the data directory exists, so a run that fails leaves a mark
+        # for the service command to find.
+        touch "$$PGDATA/diode-init-incomplete"
+
         # Create databases and users with privileges for each service
 
-        psql -v ON_ERROR_STOP=1 --username "$$POSTGRES_USER" --dbname "$$POSTGRES_DB" <<-EOSQL
+        psql -v ON_ERROR_STOP=1 --username "$$POSTGRES_USER" --dbname "$$POSTGRES_DB" <<-'EOSQL'
+            -- CREATE USER holds a password, so an error must not print its statement, here or in the server log.
+            \set VERBOSITY terse
+            SET log_min_error_statement = panic;
+
+            -- psql quotes each value itself: :"name" as an identifier and :'name' as a string.
+            \getenv diode_user DIODE_POSTGRES_USER
+            \getenv diode_password DIODE_POSTGRES_PASSWORD
+            \getenv diode_db DIODE_POSTGRES_DB_NAME
+            \getenv hydra_user HYDRA_POSTGRES_USER
+            \getenv hydra_password HYDRA_POSTGRES_PASSWORD
+            \getenv hydra_db HYDRA_POSTGRES_DB_NAME
+
+            -- The services drop the white space around a value, so the roles and databases take the same names.
+            SELECT btrim(:'diode_user', E' \t\n\x0b\f\r') AS diode_user \gset
+            SELECT btrim(:'diode_password', E' \t\n\x0b\f\r') AS diode_password \gset
+            SELECT btrim(:'diode_db', E' \t\n\x0b\f\r') AS diode_db \gset
+            SELECT btrim(:'hydra_user', E' \t\n\x0b\f\r') AS hydra_user \gset
+            SELECT btrim(:'hydra_password', E' \t\n\x0b\f\r') AS hydra_password \gset
+            SELECT btrim(:'hydra_db', E' \t\n\x0b\f\r') AS hydra_db \gset
+
             -- Diode
-            CREATE USER $${DIODE_POSTGRES_USER} WITH PASSWORD '$${DIODE_POSTGRES_PASSWORD}';
-            CREATE DATABASE $${DIODE_POSTGRES_DB_NAME} OWNER $${DIODE_POSTGRES_USER};
-            GRANT ALL PRIVILEGES ON DATABASE $${DIODE_POSTGRES_DB_NAME} TO $${DIODE_POSTGRES_USER};
+            CREATE USER :"diode_user" WITH PASSWORD :'diode_password';
+            CREATE DATABASE :"diode_db" OWNER :"diode_user";
+            GRANT ALL PRIVILEGES ON DATABASE :"diode_db" TO :"diode_user";
 
             -- Hydra
-            CREATE USER $${HYDRA_POSTGRES_USER} WITH PASSWORD '$${HYDRA_POSTGRES_PASSWORD}';
-            CREATE DATABASE $${HYDRA_POSTGRES_DB_NAME} OWNER $${HYDRA_POSTGRES_USER};
-            GRANT ALL PRIVILEGES ON DATABASE $${HYDRA_POSTGRES_DB_NAME} TO $${HYDRA_POSTGRES_USER};
+            CREATE USER :"hydra_user" WITH PASSWORD :'hydra_password';
+            CREATE DATABASE :"hydra_db" OWNER :"hydra_user";
+            GRANT ALL PRIVILEGES ON DATABASE :"hydra_db" TO :"hydra_user";
         EOSQL
-    command: |
-      sh -c "
-        echo \"$$POSTGRES_INIT_SCRIPT\" > /docker-entrypoint-initdb.d/01-init-databases.sh && \
-        chmod +x /docker-entrypoint-initdb.d/01-init-databases.sh && \
-        docker-entrypoint.sh postgres
-      "
+
+        rm "$$PGDATA/diode-init-incomplete"
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        if [ -e "$$PGDATA/diode-init-incomplete" ]; then
+          echo "postgres: the first database init did not finish, so a role or a database is missing." >&2
+          echo "postgres: fix the error that the first start logged, remove the diode-postgres-data volume, and start again." >&2
+          exit 1
+        fi
+        printf '%s\n' "$$POSTGRES_INIT_SCRIPT" > /docker-entrypoint-initdb.d/01-init-databases.sh
+        chmod +x /docker-entrypoint-initdb.d/01-init-databases.sh
+        # exec, so PostgreSQL gets the stop signal. A shell in its place ignores the signal and Docker kills the container.
+        exec docker-entrypoint.sh postgres
     ports: [ ]
     healthcheck:
-      test: pg_isready -q -t 2 -d $$DIODE_POSTGRES_DB_NAME -U $$DIODE_POSTGRES_USER
+      # No -d: pg_isready reads a database name with = in it as a list of connection settings.
+      test: pg_isready -q -t 2 -U "$$DIODE_POSTGRES_USER"
       start_period: 20s
       interval: 1s
       timeout: 5s
@@ -147,9 +182,84 @@ services:
     expose:
       - "4444" # Public port
       - "4445" # Admin port
+    # Hydra reads its connection string as a URL, and docker compose cannot escape a value.
+    entrypoint: &hydra-entrypoint
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+
+        # A DSN from an override file wins, as it did when this file set DSN itself.
+        if [ -n "$${DSN:-}" ]; then
+          exec hydra "$$@"
+        fi
+
+        # Prints the value without the white space around it, because the reconciler and the init script drop it too.
+        trim() {
+          value=$$1
+          while :; do
+            case $$value in
+              [[:space:]]*) value=$${value#?} ;;
+              *[[:space:]]) value=$${value%?} ;;
+              *) break ;;
+            esac
+          done
+          printf '%s' "$$value"
+        }
+
+        # Prints the trimmed value with every byte as %XX, so the user, password and path of the URL carry any character.
+        urlencode() {
+          trim "$$1" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'
+        }
+
+        # Hydra's driver replaces an empty value with a default of its own.
+        require() {
+          if [ -z "$$2" ]; then
+            echo "hydra entrypoint: $$1 is empty" >&2
+            exit 1
+          fi
+        }
+
+        user=$$(urlencode "$$HYDRA_POSTGRES_USER")
+        password=$$(urlencode "$$HYDRA_POSTGRES_PASSWORD")
+        db_name=$$(urlencode "$$HYDRA_POSTGRES_DB_NAME")
+        host=$$(trim "$$POSTGRES_HOST")
+        require HYDRA_POSTGRES_USER "$$user"
+        require HYDRA_POSTGRES_DB_NAME "$$db_name"
+        require POSTGRES_HOST "$$host"
+        # Hydra prints the whole URL, password included, when it cannot read the host or the port.
+        # A host is a name, an IPv4 address, or an IPv6 address in brackets. A zone in the address is written %25.
+        case $$host in
+          \[*\])
+            address=$${host#?}
+            case $${address%?} in
+              '' | *[!0-9A-Za-z:.%_-]* | *%[!2]* | *%2[!5]* | *% | *%2) host= ;;
+            esac
+            ;;
+          *[!0-9A-Za-z._:-]*) host= ;;
+        esac
+        if [ -z "$$host" ]; then
+          echo "hydra entrypoint: POSTGRES_HOST has a character that a host name cannot hold" >&2
+          exit 1
+        fi
+        case $$POSTGRES_PORT in
+          '' | *[!0-9]*)
+            echo "hydra entrypoint: POSTGRES_PORT is not a number" >&2
+            exit 1
+            ;;
+        esac
+
+        export DSN="postgres://$${user}:$${password}@$${host}:$${POSTGRES_PORT}/$${db_name}?sslmode=disable&max_conns=20&max_idle_conns=4"
+
+        exec hydra "$$@"
+      - hydra-entrypoint
     command: serve all --dev
     environment:
-      - DSN=postgres://${HYDRA_POSTGRES_USER}:${HYDRA_POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT:-5432}/${HYDRA_POSTGRES_DB_NAME}?sslmode=disable&max_conns=20&max_idle_conns=4
+      - HYDRA_POSTGRES_USER=${HYDRA_POSTGRES_USER}
+      - HYDRA_POSTGRES_PASSWORD=${HYDRA_POSTGRES_PASSWORD}
+      - HYDRA_POSTGRES_DB_NAME=${HYDRA_POSTGRES_DB_NAME}
+      - POSTGRES_HOST=${POSTGRES_HOST}
+      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
       - STRATEGIES_ACCESS_TOKEN=${HYDRA_STRATEGIES_ACCESS_TOKEN}
       - STRATEGIES_REFRESH_TOKEN=${HYDRA_STRATEGIES_REFRESH_TOKEN}
       - STRATEGIES_JWT_SCOPE_CLAIM=${HYDRA_STRATEGIES_JWT_SCOPE_CLAIM}
@@ -165,9 +275,14 @@ services:
   hydra-migrate:
     image: oryd/hydra:v26.2.0
     pull_policy: always
+    entrypoint: *hydra-entrypoint
     command: migrate sql up -e --yes
     environment:
-      - DSN=postgres://${HYDRA_POSTGRES_USER}:${HYDRA_POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT:-5432}/${HYDRA_POSTGRES_DB_NAME}?sslmode=disable&max_conns=20&max_idle_conns=4
+      - HYDRA_POSTGRES_USER=${HYDRA_POSTGRES_USER}
+      - HYDRA_POSTGRES_PASSWORD=${HYDRA_POSTGRES_PASSWORD}
+      - HYDRA_POSTGRES_DB_NAME=${HYDRA_POSTGRES_DB_NAME}
+      - POSTGRES_HOST=${POSTGRES_HOST}
+      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
       - URLS_SELF_ISSUER=${HYDRA_URLS_SELF_ISSUER}
       - SECRETS_SYSTEM=${HYDRA_SECRETS_SYSTEM_0}
     restart: on-failure
