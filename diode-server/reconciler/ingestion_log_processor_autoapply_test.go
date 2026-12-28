@@ -163,3 +163,65 @@ func TestIngestionLogProcessor_AutoApplyPolicyNoMatch_DoesNotApply(t *testing.T)
 
 	mockOps.AssertNotCalled(t, "BulkPlanApply")
 }
+
+// TestIngestionLogProcessor_AutoApplyPolicyZeroChanges_DoesNotApply verifies
+// that a zero-change result is never re-driven through BulkPlanApply, even
+// when the policy would match: BulkPlan already settled it, and for a drift
+// re-check re-applying would overwrite the restored APPLIED state.
+func TestIngestionLogProcessor_AutoApplyPolicyZeroChanges_DoesNotApply(t *testing.T) {
+	repo := mocks.NewRepository(t)
+	mockOps := mocks.NewIngestionProcessorOps(t)
+	mockOps.On("HasBranchLoaded").Return(true).Maybe()
+	mockMetrics := mocks.NewMetrics(t)
+
+	log := newAutoApplyTestLog()
+	batch := []ops.QueuedIngestionLog{{ID: 1, RequeuedFromState: reconcilerpb.State_APPLIED, IngestionLog: log}}
+
+	repo.On("ClaimQueuedIngestionLogs", mock.Anything, int32(100)).
+		Return(batch, nil).Once()
+	repo.On("ClaimQueuedIngestionLogs", mock.Anything, int32(100)).
+		Return([]ops.QueuedIngestionLog{}, nil).Maybe()
+
+	mockOps.On("DefaultBranch", mock.Anything).Return(nil, nil).Maybe()
+	mockOps.On("BulkPlan", mock.Anything, batch, "").Return([]ops.BulkGenerateChangeSetResult{
+		{IngestionLogID: 1, ChangeSet: &changeset.ChangeSet{}},
+	}).Once()
+
+	planned := make(chan struct{})
+	mockMetrics.On("RecordChangeSetCreate", mock.Anything, true, int64(0)).Once().
+		Run(func(_ mock.Arguments) { close(planned) })
+
+	policy := reconciler.AutoApplyPolicy(func(_ *reconcilerpb.IngestionLog, _ *changeset.ChangeSet) bool {
+		return true
+	})
+
+	p := reconciler.NewIngestionLogProcessor(
+		newAutoApplyTestLogger(),
+		reconciler.Config{},
+		repo,
+		mockOps,
+		mockMetrics,
+		nil,
+		reconciler.WithAutoApplyPolicy(policy),
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- p.Start(ctx) }()
+
+	select {
+	case <-planned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("create metric was never recorded")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("processor did not exit")
+	}
+
+	mockOps.AssertNotCalled(t, "BulkPlanApply")
+}

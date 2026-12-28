@@ -80,6 +80,11 @@ generate_secret() {
   head -c 32 /dev/urandom | base64 | tr -d '/\n'
 }
 
+# Every byte becomes %XX, so the password part of a URL carries any character.
+urlencode() {
+  printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'
+}
+
 generate_client_credentials() {
     declare -A CLIENT_CREDENTIALS
     CLIENT_CREDENTIALS["diode-ingest"]="diode:ingest"
@@ -120,6 +125,8 @@ REDIS_PASSWORD=$(generate_secret)
 POSTGRES_PASSWORD=$(generate_secret)
 DIODE_POSTGRES_PASSWORD=$(generate_secret)
 HYDRA_POSTGRES_PASSWORD=$(generate_secret)
+# On its own line, so a failed encode stops the script before it stores a secret.
+HYDRA_DSN_PASSWORD=$(urlencode "$HYDRA_POSTGRES_PASSWORD")
 POSTGRES_HOSTNAME=diode-postgresql.$NAMESPACE.svc.$CLUSTER_DOMAIN
 POSTGRES_PORT=5432
 
@@ -172,7 +179,7 @@ else
     kubectl create secret generic diode-hydra-secret --namespace $NAMESPACE \
       --from-literal=secretsCookie=$(generate_secret) \
       --from-literal=secretsSystem=$(generate_secret) \
-      --from-literal=dsn=postgres://hydra:$HYDRA_POSTGRES_PASSWORD@$POSTGRES_HOSTNAME:$POSTGRES_PORT/hydra \
+      --from-literal="dsn=postgres://hydra:$HYDRA_DSN_PASSWORD@$POSTGRES_HOSTNAME:$POSTGRES_PORT/hydra" \
       --dry-run=client -o yaml | kubectl apply -f - > /dev/null
 
     if [[ $? -eq 0 ]]; then

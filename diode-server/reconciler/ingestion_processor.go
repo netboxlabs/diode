@@ -249,7 +249,7 @@ func (p *IngestionProcessor) consumeIngestionStream(ctx, workCtx context.Context
 			continue
 		}
 		if err != nil || len(streams) == 0 {
-			if strings.Contains(err.Error(), "NOGROUP") {
+			if err != nil && strings.Contains(err.Error(), "NOGROUP") {
 				err := p.redisStreamClient.XGroupCreateMkStream(ctx, redisStreamID, redisConsumerGroup, "$").Err()
 				if err != nil && err.Error() != RedisConsumerGroupExistsErrMsg {
 					p.logger.Debug("Failed to recreate Redis consumer group.")

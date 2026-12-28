@@ -44,7 +44,10 @@ func main() {
 	defer s.Recover(sentry.CurrentHub())
 
 	var cfg reconciler.Config
-	envconfig.MustProcess("", &cfg)
+	if err := envconfig.Process("", &cfg); err != nil {
+		s.Logger().Error("failed to load the reconciler configuration", "error", err)
+		os.Exit(1)
+	}
 
 	if cfg.PProfAddr != "" {
 		go pprof.Listen(ctx, s.Logger(), cfg.PProfAddr)
@@ -76,7 +79,12 @@ func main() {
 
 	metricRecorder.SetServiceInfo(ctx, fmt.Sprintf("%s.%s", version.GetBuildVersion(), version.GetBuildCommit()))
 
-	dbURL := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s", cfg.PostgresHost, cfg.PostgresPort, cfg.PostgresUser, cfg.PostgresPassword, cfg.PostgresDBName, cfg.PostgresSSLMode)
+	dbURL, err := cfg.PostgresURL()
+	if err != nil {
+		s.Logger().Error("failed to build the PostgreSQL connection string", "error", err)
+		metricRecorder.RecordServiceStartupAttempt(ctx, false)
+		os.Exit(1)
+	}
 
 	if cfg.MigrationEnabled {
 		if err := runDBMigrations(ctx, s.Logger(), dbURL); err != nil {
@@ -126,6 +134,13 @@ func main() {
 		os.Exit(1)
 	}
 	defer dbPool.Close()
+
+	// pgxpool.New opens no connection, and with migrations off nothing else has opened one.
+	if err := dbPool.Ping(ctx); err != nil {
+		s.Logger().Error("failed to connect to postgres database", "error", err)
+		metricRecorder.RecordServiceStartupAttempt(ctx, false)
+		os.Exit(1)
+	}
 
 	repository := postgres.NewRepository(dbPool)
 
