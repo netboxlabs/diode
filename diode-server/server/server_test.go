@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -244,6 +245,51 @@ func TestRunStopsOnSIGTERM(t *testing.T) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+}
+
+// Each component may need most of the pod's termination grace period to finish
+// its work, so the server must not wait for one before it stops the next.
+func TestRunStopsComponentsAtTheSameTime(t *testing.T) {
+	s := server.New(context.Background(), "diode-test-server", version.Release())
+	var stopping sync.WaitGroup
+	stopping.Add(2)
+	for _, name := range []string{"first", "second"} {
+		require.NoError(t, s.RegisterComponent(&MeetingComponent{name: name, stopping: &stopping, stop: make(chan struct{})}))
+	}
+	// Its Start returns right away, which makes the server stop the others.
+	require.NoError(t, s.RegisterComponent(&NoopComponent{}))
+
+	ran := make(chan error, 1)
+	go func() { ran <- s.Run() }()
+
+	select {
+	case err := <-ran:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("components were stopped one after another")
+	}
+}
+
+// MeetingComponent runs until Stop is called. Its Stop returns only once every
+// component that shares stopping is being stopped.
+type MeetingComponent struct {
+	name     string
+	stopping *sync.WaitGroup
+	stop     chan struct{}
+}
+
+func (c *MeetingComponent) Name() string { return c.name }
+
+func (c *MeetingComponent) Start(_ context.Context) error {
+	<-c.stop
+	return nil
+}
+
+func (c *MeetingComponent) Stop() error {
+	c.stopping.Done()
+	c.stopping.Wait()
+	close(c.stop)
+	return nil
 }
 
 // BlockingComponent runs until Stop is called.

@@ -26,6 +26,8 @@ type Server struct {
 
 	mu         sync.Mutex
 	components map[string]Component
+	stops      []func(error)
+	stopOnce   sync.Once
 
 	componentGroup run.Group
 }
@@ -95,6 +97,13 @@ func (s *Server) RegisterComponent(c Component) error {
 
 	ctx, cancel := context.WithCancel(s.ctx)
 
+	s.stops = append(s.stops, func(err error) {
+		s.logger.Debug("component interrupted", "componentName", c.Name(), "error", err)
+		if err2 := c.Stop(); err2 != nil {
+			s.logger.Error("failed to stop component", "componentName", c.Name(), "error", err2)
+		}
+		cancel()
+	})
 	s.componentGroup.Add(
 		func() (err error) {
 			componentHub := sentry.CurrentHub().Clone()
@@ -109,15 +118,22 @@ func (s *Server) RegisterComponent(c Component) error {
 
 			return c.Start(ctx)
 		},
-		func(err error) {
-			s.logger.Debug("component interrupted", "componentName", c.Name(), "error", err)
-			if err2 := c.Stop(); err2 != nil {
-				s.logger.Error("failed to stop component", "componentName", c.Name(), "error", err2)
-			}
-			cancel()
-		},
+		s.stopComponents,
 	)
 	return nil
+}
+
+// stopComponents stops all components at the same time, so a shutdown takes as
+// long as the slowest one needs, not as long as all of them together. The run
+// group calls it once per component; the first call stops them all.
+func (s *Server) stopComponents(err error) {
+	s.stopOnce.Do(func() {
+		var stopping sync.WaitGroup
+		for _, stop := range s.stops {
+			stopping.Go(func() { stop(err) })
+		}
+		stopping.Wait()
+	})
 }
 
 // Run starts the diode Server
