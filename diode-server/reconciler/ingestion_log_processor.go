@@ -43,19 +43,6 @@ const (
 	defaultIngestionLogBatchSize    = 100
 )
 
-// defaultProcessorGracefulShutdownTimeout bounds how long Stop / parent-ctx
-// cancellation waits for in-flight batches to drain before force-canceling
-// the work ctx and aborting any still-running HTTP/DB calls. Without this
-// window, a canceled batch leaves ingestion_logs rows orphaned in the
-// in-progress state (OPEN for plan-only, APPLYING for auto-apply) until
-// the next pod restart calls ResetApplyingIngestionLogs.
-//
-// It stays under the 30s Kubernetes termination grace period, so a drain
-// ends before the pod is killed.
-//
-// Var (not const) so package-internal tests can shrink it.
-var defaultProcessorGracefulShutdownTimeout = 20 * time.Second
-
 // BackpressureFunc returns true when the processor should back off to reduce
 // Postgres contention (e.g., during heavy Redis stream drain).
 type BackpressureFunc func(ctx context.Context) bool
@@ -63,18 +50,9 @@ type BackpressureFunc func(ctx context.Context) bool
 // IngestionLogProcessor polls ingestion_logs for QUEUED rows and generates change sets.
 // Applying change sets is handled by a separate ApplyProcessor.
 //
-// Lifecycle invariants (shared with AutoApplyProcessor):
-//
-//   - workCtx is detached from the parent ctx so an in-flight batch finishes
-//     its HTTP round-trip + DB state updates even when the parent is canceled
-//     (e.g., orchestrator restarting this processor for a tenant config update).
-//   - pollCtx is a child of workCtx and is the graceful-shutdown signal:
-//     canceling it tells workers to exit between batches but lets the current
-//     batch run to completion.
-//   - Stop() and parent-ctx cancellation both trigger graceful drain via
-//     pollCtx cancel, wait up to defaultProcessorGracefulShutdownTimeout for
-//     workers to exit naturally, then force-cancel workCtx to abort anything
-//     still in flight.
+// Workers poll with pollCtx and do the work with workCtx, see drainer: a stop, or a
+// restart by the orchestrator, ends the polling and lets each worker finish the
+// batch it claimed, HTTP round-trip and DB state updates included.
 type IngestionLogProcessor struct {
 	config       Config
 	logger       *slog.Logger
@@ -85,12 +63,7 @@ type IngestionLogProcessor struct {
 
 	autoApplyPolicy AutoApplyPolicy
 
-	// mx protects the lifecycle fields below: workCancel, pollCancel, done.
-	// Set by Start, read by Stop/shutdown/watchParent.
-	mx         sync.Mutex
-	workCancel context.CancelFunc
-	pollCancel context.CancelFunc
-	done       chan struct{}
+	drain drainer
 
 	// coldBranchLogged keeps the cold-cache warning to one line per cold
 	// period. The gate is re-evaluated every poll interval by every worker,
@@ -131,75 +104,14 @@ func (p *IngestionLogProcessor) Name() string {
 
 // Start starts polling for QUEUED ingestion logs and processing them.
 func (p *IngestionLogProcessor) Start(ctx context.Context) error {
-	p.logger.Info("starting component", "name", p.Name())
-
-	workCtx, workCancel := context.WithCancel(context.WithoutCancel(ctx))
-	pollCtx, pollCancel := context.WithCancel(workCtx)
-	done := make(chan struct{})
-
-	p.mx.Lock()
-	p.workCancel = workCancel
-	p.pollCancel = pollCancel
-	p.done = done
-	p.mx.Unlock()
-
-	var watchWG sync.WaitGroup
-	watchWG.Add(1)
-	go func() {
-		defer watchWG.Done()
-		p.watchParent(ctx, done)
-	}()
-
-	err := p.pollLoop(pollCtx, workCtx)
-	workCancel()
-	close(done)
-	watchWG.Wait()
-	return err
+	return p.drain.run(ctx, p.logger, p.Name(), p.pollLoop)
 }
 
-// Stop stops the ingestion log processor. Waits up to
-// defaultProcessorGracefulShutdownTimeout for in-flight batches to drain, then
-// force-cancels the work context.
+// Stop stops the ingestion log processor. It returns once the claimed batches
+// are done or, after defaultProcessorGracefulShutdownTimeout, aborted.
 func (p *IngestionLogProcessor) Stop() error {
-	p.logger.Info("stopping component", "name", p.Name())
-	p.shutdown()
+	p.drain.stop(p.logger, p.Name())
 	return nil
-}
-
-// shutdown is the shared graceful-drain path used by both the explicit Stop()
-// call and the parent-ctx cancellation path in watchParent.
-func (p *IngestionLogProcessor) shutdown() {
-	p.mx.Lock()
-	pollCancel := p.pollCancel
-	workCancel := p.workCancel
-	done := p.done
-	p.mx.Unlock()
-
-	if pollCancel == nil || done == nil {
-		return
-	}
-	pollCancel()
-
-	select {
-	case <-done:
-	case <-time.After(defaultProcessorGracefulShutdownTimeout):
-		p.logger.Warn("ingestion log processor did not drain within timeout, forcing cancel",
-			"name", p.Name(), "timeout", defaultProcessorGracefulShutdownTimeout)
-		if workCancel != nil {
-			workCancel()
-		}
-		<-done
-	}
-}
-
-// watchParent mirrors parent-ctx cancellation onto the shutdown path so that
-// orchestrator-driven restarts get the same graceful drain as a direct Stop().
-func (p *IngestionLogProcessor) watchParent(parentCtx context.Context, done <-chan struct{}) {
-	select {
-	case <-parentCtx.Done():
-		p.shutdown()
-	case <-done:
-	}
 }
 
 func (p *IngestionLogProcessor) pollLoop(pollCtx, workCtx context.Context) error {
