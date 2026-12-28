@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -559,6 +562,67 @@ func TestOpsBulkPlanApplyDriftDeviation(t *testing.T) {
 	require.NoError(t, results[1].PlanErr)
 	require.Error(t, results[1].ApplyErr)
 	require.Equal(t, int32(42), results[1].IngestionLogID)
+}
+
+// TestOpsBulkPlanApplyRefusedToken runs BulkPlanApply through the real plugin
+// client: NetBox refuses the first token, and the batch is still applied. A
+// failure placeholder would call repository methods the mock does not expect.
+func TestOpsBulkPlanApplyRefusedToken(t *testing.T) {
+	var tokens atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/token":
+			_, _ = fmt.Fprintf(w, `{"access_token":"token-%d","token_type":"Bearer","expires_in":3600}`, tokens.Add(1))
+		case r.Header.Get("Authorization") == "Bearer token-1":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"detail":"Invalid token"}`))
+		default:
+			_, _ = w.Write([]byte(`{"results":[
+				{"id":"1","change_set":{"id":"cs-1","changes":[{"id":"ch-1","change_type":"create","object_type":"dcim.site","data":{"name":"site-1"}}]}},
+				{"id":"2","change_set":{"id":"cs-2","changes":[{"id":"ch-2","change_type":"create","object_type":"dcim.site","data":{"name":"site-2"}}]}}
+			]}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	logger := slog.New(slog.DiscardHandler)
+	client, err := netboxdiodeplugin.NewClient(netboxdiodeplugin.ClientOptions{
+		Logger:            logger,
+		BaseURL:           server.URL,
+		ClientID:          "id",
+		ClientSecret:      "secret",
+		TokenURL:          server.URL + "/token",
+		RateLimitRPS:      1000,
+		RateLimitBurstRPS: 1000,
+	})
+	require.NoError(t, err)
+
+	var states []pb.State
+	mockRepository := mocks.NewRepository(t)
+	mockRepository.EXPECT().BulkPersistChangeSets(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, persistItems []reconops.BulkPersistItem, _ int32) ([]reconops.BulkPersistResult, error) {
+			for _, item := range persistItems {
+				states = append(states, item.NewState)
+			}
+			return make([]reconops.BulkPersistResult, len(persistItems)), nil
+		})
+
+	site := func(name string) *pb.IngestionLog {
+		return &pb.IngestionLog{ObjectType: netbox.SiteObjectType, Entity: &diodepb.Entity{
+			Entity: &diodepb.Entity_Site{Site: &diodepb.Site{Name: name}},
+		}}
+	}
+	results := reconciler.NewOps(mockRepository, client, logger, nil).BulkPlanApply(context.Background(),
+		[]reconops.QueuedIngestionLog{{ID: 1, IngestionLog: site("site-1")}, {ID: 2, IngestionLog: site("site-2")}}, "")
+
+	require.Len(t, results, 2)
+	for _, result := range results {
+		require.NoError(t, result.PlanErr)
+		require.NoError(t, result.ApplyErr)
+	}
+	require.Equal(t, []pb.State{pb.State_APPLIED, pb.State_APPLIED}, states)
+	require.Equal(t, int32(2), tokens.Load())
 }
 
 func TestOpsDefaultBranchColdCache(t *testing.T) {
