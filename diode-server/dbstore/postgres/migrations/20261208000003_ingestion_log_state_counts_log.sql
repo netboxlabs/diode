@@ -17,7 +17,13 @@
 -- counters and purges the log. Where each database migrates on its own and a
 -- rollout stops part way, a migrated database's log grows until then, and the
 -- first fold catches it up. The functions keep their names and signatures,
--- so no old call fails.
+-- so no old call fails. The recount that ends this migration locks the
+-- counters, so writes to ingestion_logs wait until it commits.
+
+-- The recount scans every ingestion log, which can take longer than the
+-- session's statement_timeout on a large database. Lift it for this
+-- migration's transaction only.
+SET LOCAL statement_timeout = '30min';
 
 -- +goose StatementBegin
 -- Append-only: no unique key beyond the identity, so concurrent writers never
@@ -92,13 +98,13 @@ $$ LANGUAGE plpgsql;
 -- counters and returns how many entries it moved, so a call takes a bounded
 -- time however long the log is. One statement deletes the entries it takes
 -- and adds their sums to the counters, so a reader sees either both or
--- neither. A writer's
--- uncommitted entries are invisible to it, and a writer never touches the
--- rows it deletes, so neither waits for the other. Only a fold or a rebuild
--- locks counter cells. A fold that finds another fold or a rebuild running
--- returns 0 at once: the next tick folds what it left. A decrement of a
--- missing cell creates it with a negative count; a cell goes missing only
--- through drift outside these functions, which a rebuild repairs.
+-- neither. A writer's uncommitted entries are invisible to it, and a writer
+-- never touches the rows it deletes, so neither waits for the other. Only a
+-- fold or a rebuild locks counter cells. A fold that finds another fold or a
+-- rebuild running returns 0 at once: the next tick folds what it left. A
+-- decrement of a missing cell creates it with a negative count; a cell goes
+-- missing only through drift outside these functions, which a rebuild
+-- repairs.
 CREATE OR REPLACE FUNCTION fold_ingestion_log_state_object_type_counts_log(max_entries INT)
 RETURNS BIGINT AS $$
 DECLARE
@@ -195,6 +201,9 @@ SELECT rebuild_ingestion_log_state_object_type_counts();
 -- the table were gone. The counters miss that writer's change until the next
 -- rebuild recounts them, at the latest the rebuild that ends a later Up; its
 -- log entry stays behind until then.
+
+-- For the recount, as in the Up.
+SET LOCAL statement_timeout = '30min';
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION ingestion_log_state_object_type_counts_on_insert()

@@ -551,4 +551,28 @@ func TestStateCountsLog(t *testing.T) {
 		require.Zero(t, s.count(logRowsQuery))
 		s.requireCountersMatchRecount()
 	})
+
+	// The recount that ends each direction scans every ingestion log, and here
+	// waits for a lock, longer than the session lets a statement run.
+	t.Run("the migration's recount outlasts the session's statement timeout", func(t *testing.T) {
+		s := newCountsLogSuite(t, pool)
+		db, err := sql.Open("pgx", pool.Config().ConnString()+"&statement_timeout=500")
+		require.NoError(t, err)
+		require.NoError(t, goose.SetDialect("postgres"))
+		t.Cleanup(func() {
+			require.NoError(t, goose.Up(db, "migrations"))
+			_ = db.Close()
+		})
+
+		for _, migrate := range []func() error{
+			func() error { return goose.DownTo(db, "migrations", 20261204000001) },
+			func() error { return goose.Up(db, "migrations") },
+		} {
+			release := s.holdOpen(`LOCK TABLE ingestion_log_state_object_type_counts IN ROW EXCLUSIVE MODE`)
+			result := s.start(migrate)
+			time.Sleep(time.Second)
+			release()
+			require.NoError(t, result())
+		}
+	})
 }
