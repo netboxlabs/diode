@@ -104,6 +104,8 @@
     - [Location.CustomFieldsEntry](#diode-v1-Location-CustomFieldsEntry)
     - [MACAddress](#diode-v1-MACAddress)
     - [MACAddress.CustomFieldsEntry](#diode-v1-MACAddress-CustomFieldsEntry)
+    - [MACBlock](#diode-v1-MACBlock)
+    - [MACBlock.CustomFieldsEntry](#diode-v1-MACBlock-CustomFieldsEntry)
     - [Manufacturer](#diode-v1-Manufacturer)
     - [Manufacturer.CustomFieldsEntry](#diode-v1-Manufacturer-CustomFieldsEntry)
     - [Module](#diode-v1-Module)
@@ -514,7 +516,7 @@
 | distance_unit | [string](#string) | optional |  |
 | comments | [string](#string) | optional |  |
 | tags | [Tag](#diode-v1-Tag) | repeated |  |
-| assignments | [CircuitGroupAssignment](#diode-v1-CircuitGroupAssignment) | repeated |  |
+| assignments | [CircuitGroupAssignment](#diode-v1-CircuitGroupAssignment) | repeated | **Deprecated.**  |
 | custom_fields | [Circuit.CustomFieldsEntry](#diode-v1-Circuit-CustomFieldsEntry) | repeated |  |
 | metadata | [google.protobuf.Struct](#google-protobuf-Struct) |  |  |
 | owner | [Owner](#diode-v1-Owner) | optional |  |
@@ -1046,6 +1048,7 @@
 | object_cooling_outflow | [CoolingOutflow](#diode-v1-CoolingOutflow) |  |  |
 | object_cooling_source | [CoolingSource](#diode-v1-CoolingSource) |  |  |
 | object_module_bay_type | [ModuleBayType](#diode-v1-ModuleBayType) |  |  |
+| object_mac_block | [MACBlock](#diode-v1-MACBlock) |  |  |
 | contact | [Contact](#diode-v1-Contact) |  |  |
 | role | [ContactRole](#diode-v1-ContactRole) | optional |  |
 | priority | [string](#string) | optional |  |
@@ -1501,6 +1504,7 @@
 | cooling_outflow | [CoolingOutflow](#diode-v1-CoolingOutflow) |  |  |
 | cooling_source | [CoolingSource](#diode-v1-CoolingSource) |  |  |
 | module_bay_type | [ModuleBayType](#diode-v1-ModuleBayType) |  |  |
+| mac_block | [MACBlock](#diode-v1-MACBlock) |  |  |
 
 
 
@@ -1553,6 +1557,7 @@
 | object_types | [string](#string) | repeated |  |
 | metadata | [google.protobuf.Struct](#google-protobuf-Struct) |  |  |
 | owner | [Owner](#diode-v1-Owner) | optional |  |
+| restricted | [bool](#bool) | optional |  |
 
 
 
@@ -1598,6 +1603,7 @@
 | owner | [Owner](#diode-v1-Owner) | optional |  |
 | config | [DeviceConfig](#diode-v1-DeviceConfig) | optional |  |
 | cooling_method | [string](#string) | optional |  |
+| replicate_components | [bool](#bool) | optional |  |
 
 
 
@@ -1884,6 +1890,7 @@
 | cooling_outflow | [CoolingOutflow](#diode-v1-CoolingOutflow) |  |  |
 | cooling_source | [CoolingSource](#diode-v1-CoolingSource) |  |  |
 | module_bay_type | [ModuleBayType](#diode-v1-ModuleBayType) |  |  |
+| mac_block | [MACBlock](#diode-v1-MACBlock) |  |  |
 
 
 
@@ -2045,6 +2052,7 @@
 | interface_cooling_outflow | [CoolingOutflow](#diode-v1-CoolingOutflow) |  |  |
 | interface_cooling_source | [CoolingSource](#diode-v1-CoolingSource) |  |  |
 | interface_module_bay_type | [ModuleBayType](#diode-v1-ModuleBayType) |  |  |
+| interface_mac_block | [MACBlock](#diode-v1-MACBlock) |  |  |
 | priority | [int64](#int64) |  |  |
 | metadata | [google.protobuf.Struct](#google-protobuf-Struct) |  |  |
 
@@ -2211,6 +2219,7 @@
 | object_cooling_outflow | [CoolingOutflow](#diode-v1-CoolingOutflow) |  |  |
 | object_cooling_source | [CoolingSource](#diode-v1-CoolingSource) |  |  |
 | object_module_bay_type | [ModuleBayType](#diode-v1-ModuleBayType) |  |  |
+| object_mac_block | [MACBlock](#diode-v1-MACBlock) |  |  |
 
 
 
@@ -2594,6 +2603,8 @@
 | channels | [int64](#int64) | optional |  |
 | channel_id | [int64](#int64) | optional |  |
 | mac_address | [string](#string) | optional |  |
+| lag_mode | [string](#string) | optional |  |
+| lag_hash_policy | [string](#string) | optional |  |
 
 
 
@@ -2823,6 +2834,7 @@
 | assigned_object_cooling_outflow | [CoolingOutflow](#diode-v1-CoolingOutflow) |  |  |
 | assigned_object_cooling_source | [CoolingSource](#diode-v1-CoolingSource) |  |  |
 | assigned_object_module_bay_type | [ModuleBayType](#diode-v1-ModuleBayType) |  |  |
+| assigned_object_mac_block | [MACBlock](#diode-v1-MACBlock) |  |  |
 | kind | [string](#string) | optional |  |
 | comments | [string](#string) |  |  |
 | tags | [Tag](#diode-v1-Tag) | repeated |  |
@@ -3009,6 +3021,7 @@
 | assigned_object_cooling_outflow | [CoolingOutflow](#diode-v1-CoolingOutflow) |  |  |
 | assigned_object_cooling_source | [CoolingSource](#diode-v1-CoolingSource) |  |  |
 | assigned_object_module_bay_type | [ModuleBayType](#diode-v1-ModuleBayType) |  |  |
+| assigned_object_mac_block | [MACBlock](#diode-v1-MACBlock) |  |  |
 | tags | [Tag](#diode-v1-Tag) | repeated |  |
 | custom_fields | [L2VPNTermination.CustomFieldsEntry](#diode-v1-L2VPNTermination-CustomFieldsEntry) | repeated |  |
 | metadata | [google.protobuf.Struct](#google-protobuf-Struct) |  |  |
@@ -3103,6 +3116,46 @@
 <a name="diode-v1-MACAddress-CustomFieldsEntry"></a>
 
 ### MACAddress.CustomFieldsEntry
+
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| key | [string](#string) |  |  |
+| value | [CustomFieldValue](#diode-v1-CustomFieldValue) |  |  |
+
+
+
+
+
+
+<a name="diode-v1-MACBlock"></a>
+
+### MACBlock
+
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| prefix | [string](#string) |  |  |
+| prefix_length | [int64](#int64) | optional |  |
+| name | [string](#string) | optional |  |
+| enforce_unique | [bool](#bool) | optional |  |
+| description | [string](#string) | optional |  |
+| owner | [Owner](#diode-v1-Owner) | optional |  |
+| comments | [string](#string) | optional |  |
+| tags | [Tag](#diode-v1-Tag) | repeated |  |
+| custom_fields | [MACBlock.CustomFieldsEntry](#diode-v1-MACBlock-CustomFieldsEntry) | repeated |  |
+| metadata | [google.protobuf.Struct](#google-protobuf-Struct) |  |  |
+
+
+
+
+
+
+<a name="diode-v1-MACBlock-CustomFieldsEntry"></a>
+
+### MACBlock.CustomFieldsEntry
 
 
 
@@ -4661,6 +4714,7 @@
 | termination_cooling_outflow | [CoolingOutflow](#diode-v1-CoolingOutflow) |  |  |
 | termination_cooling_source | [CoolingSource](#diode-v1-CoolingSource) |  |  |
 | termination_module_bay_type | [ModuleBayType](#diode-v1-ModuleBayType) |  |  |
+| termination_mac_block | [MACBlock](#diode-v1-MACBlock) |  |  |
 | outside_ip | [IPAddress](#diode-v1-IPAddress) | optional |  |
 | tags | [Tag](#diode-v1-Tag) | repeated |  |
 | custom_fields | [TunnelTermination.CustomFieldsEntry](#diode-v1-TunnelTermination-CustomFieldsEntry) | repeated |  |
@@ -4809,6 +4863,7 @@
 | metadata | [google.protobuf.Struct](#google-protobuf-Struct) |  |  |
 | owner | [Owner](#diode-v1-Owner) | optional |  |
 | comments | [string](#string) | optional |  |
+| tags | [Tag](#diode-v1-Tag) | repeated |  |
 
 
 
@@ -4828,6 +4883,7 @@
 | remote_vid | [int64](#int64) |  |  |
 | description | [string](#string) | optional |  |
 | metadata | [google.protobuf.Struct](#google-protobuf-Struct) |  |  |
+| tags | [Tag](#diode-v1-Tag) | repeated |  |
 
 
 

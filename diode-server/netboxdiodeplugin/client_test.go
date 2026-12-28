@@ -4,16 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	diodeErrors "github.com/netboxlabs/diode/diode-server/errors"
+	"github.com/netboxlabs/diode/diode-server/gen/diode/v1/diodepb"
 	"github.com/netboxlabs/diode/diode-server/netboxdiodeplugin"
 	"github.com/netboxlabs/diode/diode-server/reconciler/changeset"
 )
@@ -658,5 +662,78 @@ func TestBulkPlanErrorBodyIsStored(t *testing.T) {
 				require.NoError(t, err)
 			})
 		}
+	}
+}
+
+// An entity reaches the plugin after a binary hop and a JSON hop. An optional
+// bool set to false must survive both as a key; an unset one must not appear.
+func TestBulkPlanKeepsOptionalBoolPresence(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   *bool
+		wantKey bool
+	}{
+		{name: "explicit false", value: proto.Bool(false), wantKey: true},
+		{name: "explicit true", value: proto.Bool(true), wantKey: true},
+		{name: "unset", value: nil, wantKey: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cleanUpEnvVars()
+
+			sent := &diodepb.Entity{Entity: &diodepb.Entity_Device{Device: &diodepb.Device{
+				Name:                proto.String("d1"),
+				ReplicateComponents: tt.value,
+			}}}
+			wire, err := proto.Marshal(sent)
+			require.NoError(t, err)
+			entity := &diodepb.Entity{}
+			require.NoError(t, proto.Unmarshal(wire, entity))
+
+			authTokenURL := "/diode/auth/token"
+			oauth := newMockOAuth2Server(authTokenURL, requireCredentials("id", "secret"), "token")
+			defer oauth.Close()
+
+			var captured []byte
+			mux := http.NewServeMux()
+			mux.HandleFunc("/api/diode/bulk-plan/", func(w http.ResponseWriter, r *http.Request) {
+				captured, _ = io.ReadAll(r.Body)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"results":[]}`))
+			})
+			ts := httptest.NewServer(mux)
+			defer ts.Close()
+
+			client, err := netboxdiodeplugin.NewClient(netboxdiodeplugin.ClientOptions{
+				Logger:            slog.New(slog.DiscardHandler),
+				BaseURL:           ts.URL + "/api/diode",
+				ClientID:          "id",
+				ClientSecret:      "secret",
+				TokenURL:          oauth.URL + authTokenURL,
+				RateLimitRPS:      1,
+				RateLimitBurstRPS: 1,
+			})
+			require.NoError(t, err)
+
+			_, err = client.BulkPlan(context.Background(), netboxdiodeplugin.BulkPlanRequest{
+				Entities: []netboxdiodeplugin.BulkPlanEntity{{ID: "1", ObjectType: "dcim.device", Entity: entity}},
+			})
+			require.NoError(t, err)
+
+			var body struct {
+				Entities []struct {
+					Entity struct {
+						Device map[string]json.RawMessage `json:"device"`
+					} `json:"entity"`
+				} `json:"entities"`
+			}
+			require.NoError(t, json.Unmarshal(captured, &body))
+			require.Len(t, body.Entities, 1)
+			raw, ok := body.Entities[0].Entity.Device["replicate_components"]
+			require.Equal(t, tt.wantKey, ok)
+			if tt.wantKey {
+				require.JSONEq(t, strconv.FormatBool(*tt.value), string(raw))
+			}
+		})
 	}
 }
