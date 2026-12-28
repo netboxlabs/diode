@@ -2,6 +2,8 @@ package tls
 
 import (
 	"fmt"
+	"net"
+	"strings"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -31,7 +33,8 @@ func NewRedisOptions(p RedisParams) (redis.Options, error) {
 	}
 
 	return redis.Options{
-		Addr:      fmt.Sprintf("%s:%s", p.Host, p.Port),
+		// JoinHostPort puts an IPv6 host in brackets. A host that is configured with brackets must not get two pairs.
+		Addr:      net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(p.Host, "["), "]"), p.Port),
 		Username:  p.Username,
 		Password:  p.Password,
 		DB:        p.DB,

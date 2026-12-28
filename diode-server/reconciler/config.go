@@ -1,6 +1,11 @@
 package reconciler
 
 import (
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+
 	"github.com/netboxlabs/diode/diode-server/telemetry"
 	"github.com/netboxlabs/diode/diode-server/tls"
 )
@@ -54,4 +59,63 @@ type Config struct {
 	// entity state. graph.Service.ListEntities metadata filters find nothing
 	// older. 0 keeps it forever. Only used when graph DB is enabled.
 	GraphSnapshotHistoryRetentionDays uint16 `envconfig:"GRAPH_SNAPSHOT_HISTORY_RETENTION_DAYS" default:"7"`
+}
+
+// PostgresURL is the connection string for the configured PostgreSQL database.
+// Every value is escaped, so no character in a value is read as URL syntax.
+// Space, tab, LF, CR, VT and FF at either end of a value are dropped: a value read from a file
+// often carries a line ending, and pgx's key=value form drops them from an unquoted value.
+// The host and port travel in the query, because a Unix socket path cannot sit in the URL authority.
+// The database name travels there too, because pgx drops leading slashes from the URL path.
+//
+// An empty host, user or database name is an error. Each would otherwise fall back to a default
+// (localhost, the OS user, the database named after the user), and the reconciler would migrate
+// whatever database that reached.
+//
+// An empty SSL mode is sent as prefer. pgx reads a missing mode that way, so naming it changes no
+// install: rejecting it would stop an install that works, and disable would turn its TLS off.
+//
+// A port outside 1 to 65535 is an error. An unset POSTGRES_PORT is read as 0, which pgx rejects
+// only when the reconciler migrates or connects.
+func (c Config) PostgresURL() (string, error) {
+	host := trimASCIISpace(c.PostgresHost)
+	user := trimASCIISpace(c.PostgresUser)
+	dbName := trimASCIISpace(c.PostgresDBName)
+
+	var empty []string
+	for _, required := range []struct{ variable, value string }{
+		{"POSTGRES_HOST", host},
+		{"POSTGRES_USER", user},
+		{"POSTGRES_DB_NAME", dbName},
+	} {
+		if required.value == "" {
+			empty = append(empty, required.variable)
+		}
+	}
+	if len(empty) > 0 {
+		return "", fmt.Errorf("PostgreSQL connection settings are empty, set each one: %s", strings.Join(empty, ", "))
+	}
+	if c.PostgresPort < 1 || c.PostgresPort > 65535 {
+		return "", fmt.Errorf("POSTGRES_PORT is %d, set a port from 1 to 65535", c.PostgresPort)
+	}
+
+	sslMode := trimASCIISpace(c.PostgresSSLMode)
+	if sslMode == "" {
+		sslMode = "prefer"
+	}
+
+	return (&url.URL{
+		Scheme: "postgres",
+		User:   url.UserPassword(user, trimASCIISpace(c.PostgresPassword)),
+		RawQuery: url.Values{
+			"host":    {host},
+			"port":    {strconv.Itoa(c.PostgresPort)},
+			"dbname":  {dbName},
+			"sslmode": {sslMode},
+		}.Encode(),
+	}).String(), nil
+}
+
+func trimASCIISpace(value string) string {
+	return strings.Trim(value, " \t\n\v\f\r")
 }

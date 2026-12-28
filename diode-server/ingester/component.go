@@ -171,6 +171,7 @@ func (c *Component) Ingest(ctx context.Context, in *diodepb.IngestRequest) (*dio
 	if err != nil {
 		c.metrics.RecordIngestRequest(ctx, false)
 		c.logger.Error("failed to marshal request", "error", err, "request_id", in.GetId(), "entities", len(in.GetEntities()))
+		return nil, status.Error(codes.InvalidArgument, "failed to encode request")
 	}
 
 	for i, v := range in.GetEntities() {

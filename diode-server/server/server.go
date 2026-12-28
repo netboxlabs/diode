@@ -94,11 +94,16 @@ func (s *Server) RegisterComponent(c Component) error {
 	ctx, cancel := context.WithCancel(s.ctx)
 
 	s.componentGroup.Add(
-		func() error {
+		func() (err error) {
 			componentHub := sentry.CurrentHub().Clone()
 			componentHub.Scope().SetTag("component", c.Name())
 
-			defer s.Recover(componentHub)
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					s.reportPanic(componentHub, recovered)
+					err = fmt.Errorf("component %s panicked: %v", c.Name(), recovered)
+				}
+			}()
 
 			return c.Start(ctx)
 		},
@@ -121,17 +126,23 @@ func (s *Server) Run() error {
 	return s.componentGroup.Run()
 }
 
-// Recover recovers from a panic
+// Recover reports a panic in main and exits 1, so the process does not end as a clean stop.
+// Defer it first in main: it runs last, and the exit skips no other deferred call.
 func (s *Server) Recover(hub *sentry.Hub) {
-	if err := recover(); err != nil {
-		args := []any{"error", err}
-		if hub != nil && hub.Client() != nil {
-			eventID := hub.Recover(err)
-			args = append(args, "eventID", eventID)
-			sentry.Flush(2 * time.Second)
-		}
-		s.logger.Error("recovered from panic", args...)
+	if recovered := recover(); recovered != nil {
+		s.reportPanic(hub, recovered)
+		os.Exit(1)
 	}
+}
+
+func (s *Server) reportPanic(hub *sentry.Hub, recovered any) {
+	args := []any{"error", recovered}
+	if hub != nil && hub.Client() != nil {
+		eventID := hub.Recover(recovered)
+		args = append(args, "eventID", eventID)
+		sentry.Flush(2 * time.Second)
+	}
+	s.logger.Error("recovered from panic", args...)
 }
 
 func newLogger(cfg Config) *slog.Logger {

@@ -6,10 +6,18 @@ on:
     paths:
       - "diode-server/**"
       - "!diode-server/docker/**"
+      # diode-server/deployfiles tests these three files
+      - "diode-server/docker/docker-compose.yaml"
+      - "charts/diode/scripts/quickstart.sh"
+      - "charts/diode/templates/diode-postgresql-initdb-scriptsconfigmap.yaml"
   pull_request:
     paths:
       - "diode-server/**"
       - "!diode-server/docker/**"
+      # diode-server/deployfiles tests these three files
+      - "diode-server/docker/docker-compose.yaml"
+      - "charts/diode/scripts/quickstart.sh"
+      - "charts/diode/templates/diode-postgresql-initdb-scriptsconfigmap.yaml"
 
 concurrency:
   group: ${{ github.workflow }}
@@ -47,6 +55,9 @@ jobs:
           cat .coverage/test-report.md >> $GITHUB_OUTPUT
           echo 'EOF' >> $GITHUB_OUTPUT
           echo "coverage-total=$(cat .coverage/coverage.txt)" >> $GITHUB_OUTPUT
+      - name: Run the PostgreSQL init script tests
+        # They start PostgreSQL in Docker, so the integration_test tag keeps them out of make test.
+        run: go test -tags integration_test -race -run InitScript -v ./deployfiles/
       - name: Find comment
         uses: peter-evans/find-comment@3eae4d37986fb5a8592848f6a574fdf654e61f9e # v3
         id: existing-comment
