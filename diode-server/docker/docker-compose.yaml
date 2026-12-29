@@ -37,6 +37,8 @@ services:
   diode-reconciler:
     image: netboxlabs/diode-reconciler:${DIODE_TAG:-latest}
     pull_policy: always
+    # Above the 20s that the processors get to finish their batch on a stop.
+    stop_grace_period: 30s
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD}
       - REDIS_HOST=${REDIS_HOST}

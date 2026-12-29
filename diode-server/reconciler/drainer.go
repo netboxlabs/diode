@@ -13,8 +13,9 @@ import (
 // ResetApplyingIngestionLogs requeues the APPLYING ones at the next start.
 // Nothing requeues the OPEN ones that a plan-only processor claimed.
 //
-// It stays under the 30s Kubernetes termination grace period, so a drain
-// ends before the pod is killed.
+// It stays under the 30s Kubernetes termination grace period and the 30s
+// stop_grace_period in docker-compose.yaml, so a drain ends before the
+// container is killed.
 //
 // Var (not const) so package-internal tests can shrink it.
 var defaultProcessorGracefulShutdownTimeout = 20 * time.Second
