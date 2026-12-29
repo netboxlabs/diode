@@ -39,12 +39,7 @@ type AutoApplyProcessor struct {
 	metrics      Metrics
 	backpressure BackpressureFunc
 
-	// mx protects the lifecycle fields below: workCancel, pollCancel, done.
-	// Set by Start, read by Stop/shutdown/watchParent.
-	mx         sync.Mutex
-	workCancel context.CancelFunc
-	pollCancel context.CancelFunc
-	done       chan struct{}
+	drain drainer
 
 	// coldBranchLogged keeps the cold-cache warning to one line per cold
 	// period. The gate is re-evaluated every poll interval by every worker,
@@ -84,71 +79,15 @@ func (p *AutoApplyProcessor) Name() string {
 
 // Start begins polling for QUEUED ingestion logs and processing them with combined plan + apply.
 func (p *AutoApplyProcessor) Start(ctx context.Context) error {
-	p.logger.Info("starting component", "name", p.Name())
-
-	workCtx, workCancel := context.WithCancel(context.WithoutCancel(ctx))
-	pollCtx, pollCancel := context.WithCancel(workCtx)
-	done := make(chan struct{})
-
-	p.mx.Lock()
-	p.workCancel = workCancel
-	p.pollCancel = pollCancel
-	p.done = done
-	p.mx.Unlock()
-
-	var watchWG sync.WaitGroup
-	watchWG.Add(1)
-	go func() {
-		defer watchWG.Done()
-		p.watchParent(ctx, done)
-	}()
-
-	err := p.pollLoop(pollCtx, workCtx)
-	workCancel()
-	close(done)
-	watchWG.Wait()
-	return err
+	return p.drain.run(ctx, p.logger, p.Name(), p.pollLoop)
 }
 
-// Stop stops the auto-apply processor. Waits up to
-// defaultProcessorGracefulShutdownTimeout for in-flight /bulk-plan-apply calls
-// to drain (so APPLYING rows reach a terminal state), then force-cancels.
+// Stop stops the auto-apply processor. It returns once in-flight
+// /bulk-plan-apply calls are done (so APPLYING rows reach a terminal state) or,
+// after defaultProcessorGracefulShutdownTimeout, aborted.
 func (p *AutoApplyProcessor) Stop() error {
-	p.logger.Info("stopping component", "name", p.Name())
-	p.shutdown()
+	p.drain.stop(p.logger, p.Name())
 	return nil
-}
-
-func (p *AutoApplyProcessor) shutdown() {
-	p.mx.Lock()
-	pollCancel := p.pollCancel
-	workCancel := p.workCancel
-	done := p.done
-	p.mx.Unlock()
-
-	if pollCancel == nil || done == nil {
-		return
-	}
-	pollCancel()
-
-	select {
-	case <-done:
-	case <-time.After(defaultProcessorGracefulShutdownTimeout):
-		p.logger.Warn("auto-apply processor did not drain within timeout, forcing cancel",
-			"name", p.Name(), "timeout", defaultProcessorGracefulShutdownTimeout)
-		if workCancel != nil {
-			workCancel()
-		}
-		<-done
-	}
-}
-
-func (p *AutoApplyProcessor) watchParent(parentCtx context.Context, done <-chan struct{}) {
-	select {
-	case <-parentCtx.Done():
-		p.shutdown()
-	case <-done:
-	}
 }
 
 func (p *AutoApplyProcessor) pollLoop(pollCtx, workCtx context.Context) error {

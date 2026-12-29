@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/getsentry/sentry-go"
@@ -24,6 +26,8 @@ type Server struct {
 
 	mu         sync.Mutex
 	components map[string]Component
+	stops      []func(error)
+	stopOnce   sync.Once
 
 	componentGroup run.Group
 }
@@ -93,6 +97,13 @@ func (s *Server) RegisterComponent(c Component) error {
 
 	ctx, cancel := context.WithCancel(s.ctx)
 
+	s.stops = append(s.stops, func(err error) {
+		s.logger.Debug("component interrupted", "componentName", c.Name(), "error", err)
+		if err2 := c.Stop(); err2 != nil {
+			s.logger.Error("failed to stop component", "componentName", c.Name(), "error", err2)
+		}
+		cancel()
+	})
 	s.componentGroup.Add(
 		func() (err error) {
 			componentHub := sentry.CurrentHub().Clone()
@@ -107,23 +118,41 @@ func (s *Server) RegisterComponent(c Component) error {
 
 			return c.Start(ctx)
 		},
-		func(err error) {
-			s.logger.Debug("component interrupted", "componentName", c.Name(), "error", err)
-			if err2 := c.Stop(); err2 != nil {
-				s.logger.Error("failed to stop component", "componentName", c.Name(), "error", err2)
-			}
-			cancel()
-		},
+		s.stopComponents,
 	)
 	return nil
+}
+
+// stopComponents stops all components at the same time, so a shutdown takes as
+// long as the slowest one needs, not as long as all of them together. The run
+// group calls it once per component; the first call stops them all.
+func (s *Server) stopComponents(err error) {
+	s.stopOnce.Do(func() {
+		var stopping sync.WaitGroup
+		for _, stop := range s.stops {
+			stopping.Go(func() { stop(err) })
+		}
+		stopping.Wait()
+	})
 }
 
 // Run starts the diode Server
 func (s *Server) Run() error {
 	s.logger.Info("starting server", "serverName", s.name, "environment", s.environment, "release", s.release)
-	s.componentGroup.Add(run.SignalHandler(s.ctx, os.Interrupt, os.Kill))
+	s.componentGroup.Add(run.SignalHandler(s.ctx, os.Interrupt, syscall.SIGTERM))
 
-	return s.componentGroup.Run()
+	return s.stoppedBySignal(s.componentGroup.Run())
+}
+
+// stoppedBySignal treats a stop on a signal, such as a rollout's SIGTERM, as a
+// clean exit.
+func (s *Server) stoppedBySignal(err error) error {
+	var sigErr run.SignalError
+	if errors.As(err, &sigErr) {
+		s.logger.Info("server stopped on signal", "signal", sigErr.Signal.String())
+		return nil
+	}
+	return err
 }
 
 // Recover reports a panic in main and exits 1, so the process does not end as a clean stop.
