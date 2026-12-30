@@ -314,6 +314,8 @@ diodeReconciler:
     autoApplyProcessorConcurrency: 1
     # -- auto apply processor batch size
     autoApplyProcessorBatchSize: 50
+    # -- how often the reconciler folds the deviation counter log into the deviation counters (a Go duration, such as 1s or 500ms); the counters lag by about this much, and a fold that takes longer is logged as an error
+    deviationCounterTickInterval: 1s
     # -- NetBox diode plugin HTTP client timeout (seconds)
     netboxDiodePluginApiTimeoutSeconds: 5
     # -- postgres db name

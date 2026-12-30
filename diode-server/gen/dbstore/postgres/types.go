@@ -131,6 +131,13 @@ type IngestionLogStateObjectTypeCount struct {
 	N          int64  `json:"n"`
 }
 
+type IngestionLogStateObjectTypeCountsLog struct {
+	ID         int64  `json:"id"`
+	State      int32  `json:"state"`
+	ObjectType string `json:"object_type"`
+	Delta      int64  `json:"delta"`
+}
+
 type VDeviation struct {
 	ID                 int32              `json:"id"`
 	ExternalID         string             `json:"external_id"`

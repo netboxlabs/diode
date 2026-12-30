@@ -40,6 +40,7 @@ data:
   {{- end }}
   AUTO_APPLY_PROCESSOR_CONCURRENCY: {{ $config.autoApplyProcessorConcurrency | default "1" | quote }}
   AUTO_APPLY_PROCESSOR_BATCH_SIZE: {{ $config.autoApplyProcessorBatchSize | default "50" | quote }}
+  DEVIATION_COUNTER_TICK_INTERVAL: {{ $config.deviationCounterTickInterval | default "1s" | quote }}
   NETBOX_DIODE_PLUGIN_API_TIMEOUT_SECONDS: {{ $config.netboxDiodePluginApiTimeoutSeconds | default "5" | quote }}
   POSTGRES_HOST: {{ include "diode.postgresql.hostname" . | quote }}
   POSTGRES_PORT: {{ include "diode.postgresql.port" . | quote }}

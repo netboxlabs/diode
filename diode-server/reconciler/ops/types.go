@@ -1,9 +1,14 @@
 package ops
 
 import (
+	"errors"
+
 	"github.com/netboxlabs/diode/diode-server/gen/diode/v1/reconcilerpb"
 	"github.com/netboxlabs/diode/diode-server/reconciler/changeset"
 )
+
+// ErrNoCounterLog means the database has no deviation counter log to fold yet.
+var ErrNoCounterLog = errors.New("the database has no deviation counter log")
 
 // CreateIngestionLogResult represents the result of creating an ingestion log.
 type CreateIngestionLogResult struct {
