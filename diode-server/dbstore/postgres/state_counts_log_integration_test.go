@@ -331,6 +331,32 @@ func TestStateCountsLog(t *testing.T) {
 		s.requireCountersMatchRecount()
 	})
 
+	// The reconciler folds on connections that live for a long time, so the
+	// fold's plan is cached while the log is idle, and a burst then runs on it.
+	t.Run("a fold of a burst after an idle period stays fast", func(t *testing.T) {
+		s := newCountsLogSuite(t, pool)
+		cfg, err := pgxpool.ParseConfig(pool.Config().ConnString())
+		require.NoError(t, err)
+		cfg.MaxConns = 1
+		tickerPool, err := pgxpool.NewWithConfig(s.ctx, cfg)
+		require.NoError(t, err)
+		defer tickerPool.Close()
+		s.repo = postgres.NewRepository(tickerPool)
+
+		// Idle: the table statistics say one entry, and the ticker ticks on.
+		s.insertRow(s.pool, "idle", "dcim.site", 1)
+		s.exec(`VACUUM ANALYZE ingestion_log_state_object_type_counts_log`)
+		for range 10 {
+			s.foldAtMost(100_000)
+		}
+
+		s.exec(`INSERT INTO ingestion_log_state_object_type_counts_log (state, object_type, delta)
+			SELECT 1, 'dcim.site', 1 FROM generate_series(1, 10000)`)
+		start := time.Now()
+		require.EqualValues(t, 10_000, s.foldAtMost(100_000))
+		require.Less(t, time.Since(start), time.Second)
+	})
+
 	// The ingest transaction creates a fresh ingestion log, then marks the
 	// prior one a duplicate. The auto-apply claim takes that prior log first
 	// and moves it to APPLYING. Neither may take a row the other can hold, or

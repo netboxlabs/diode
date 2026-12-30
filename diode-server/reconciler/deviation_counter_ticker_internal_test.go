@@ -33,42 +33,27 @@ func (m *fakeTickMetrics) record(_ context.Context, success, overran bool, secon
 	m.records = append(m.records, tickRecord{success, overran, seconds})
 }
 
-type foldResult struct {
-	sleep time.Duration
-	err   error
-}
-
 // runTicker runs the ticker until every result was returned once, then stops
 // it and returns the log output and the recorded ticks.
-func runTicker(t *testing.T, interval time.Duration, results []foldResult) (string, []tickRecord) {
+func runTicker(t *testing.T, interval time.Duration, results ...error) (string, []tickRecord) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	var logs bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	metrics := &fakeTickMetrics{}
-	calls := 0
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		RunDeviationCounterTicker(ctx, logger, interval, func(context.Context, int32) (int64, error) {
-			r := results[calls]
-			calls++
-			time.Sleep(r.sleep)
-			if calls == len(results) {
-				defer cancel()
-			}
-			return 1, r.err
-		}, metrics.record)
-	}()
+	synctest.Test(t, func(_ *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		calls := 0
 
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the ticker did not stop")
-	}
-	require.Equal(t, len(results), calls)
+		RunDeviationCounterTicker(ctx, logger, interval, func(context.Context, int32) (int64, error) {
+			err := results[calls]
+			calls++
+			if calls == len(results) {
+				cancel()
+			}
+			return 1, err
+		}, metrics.record)
+	})
 	return logs.String(), metrics.records
 }
 
@@ -116,7 +101,7 @@ func TestRunDeviationCounterTicker(t *testing.T) {
 	})
 
 	t.Run("a fold within the interval records a tick and logs no error", func(t *testing.T) {
-		logs, records := runTicker(t, interval, []foldResult{{}, {}})
+		logs, records := runTicker(t, interval, nil, nil)
 
 		require.Len(t, records, 2)
 		for _, r := range records {
@@ -239,25 +224,10 @@ func TestRunDeviationCounterTicker(t *testing.T) {
 		})
 	})
 
-	t.Run("a zero interval ticks every second", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second+time.Second/2)
-			defer cancel()
-			folds := 0
-
-			RunDeviationCounterTicker(ctx, slog.New(slog.DiscardHandler), 0, func(context.Context, int32) (int64, error) {
-				folds++
-				return 1, nil
-			}, (&fakeTickMetrics{}).record)
-
-			require.Equal(t, 3, folds)
-		})
-	})
-
 	// runTicker cancels the context while the last fold returns, so that fold
 	// fails during shutdown.
 	t.Run("a fold that fails because the ticker stops is not reported", func(t *testing.T) {
-		logs, records := runTicker(t, interval, []foldResult{{}, {err: context.Canceled}})
+		logs, records := runTicker(t, interval, nil, context.Canceled)
 
 		require.Len(t, records, 1)
 		require.True(t, records[0].success)
@@ -265,8 +235,7 @@ func TestRunDeviationCounterTicker(t *testing.T) {
 	})
 
 	t.Run("a database without the counter log skips ticks until it has one", func(t *testing.T) {
-		noLog := foldResult{err: ops.ErrNoCounterLog}
-		logs, records := runTicker(t, interval, []foldResult{noLog, noLog, {}, {}})
+		logs, records := runTicker(t, interval, ops.ErrNoCounterLog, ops.ErrNoCounterLog, nil, nil)
 
 		require.Len(t, records, 2)
 		require.True(t, records[0].success)
@@ -277,8 +246,18 @@ func TestRunDeviationCounterTicker(t *testing.T) {
 		require.Equal(t, 1, strings.Count(logs, "has a deviation counter log now"))
 	})
 
+	t.Run("an error while skipping is reported and does not end the skipping", func(t *testing.T) {
+		logs, records := runTicker(t, interval, ops.ErrNoCounterLog, errors.New("connection refused"), ops.ErrNoCounterLog)
+
+		require.Len(t, records, 1)
+		require.False(t, records[0].success)
+		require.Contains(t, logs, "connection refused")
+		require.Equal(t, 1, strings.Count(logs, "level=WARN"))
+		require.NotContains(t, logs, "has a deviation counter log now")
+	})
+
 	t.Run("a failed fold logs an error, records a failure and the ticker keeps ticking", func(t *testing.T) {
-		logs, records := runTicker(t, interval, []foldResult{{err: errors.New("boom")}, {}})
+		logs, records := runTicker(t, interval, errors.New("boom"), nil)
 
 		require.Len(t, records, 2)
 		require.False(t, records[0].success)

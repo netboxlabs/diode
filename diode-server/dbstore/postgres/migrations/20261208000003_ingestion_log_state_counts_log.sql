@@ -94,20 +94,22 @@ $$ LANGUAGE plpgsql;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
--- Moves at most max_entries of the oldest committed log entries into the
+-- Moves about max_entries of the oldest committed log entries into the
 -- counters and returns how many entries it moved, so a call takes a bounded
--- time however long the log is. One statement deletes the entries it takes
--- and adds their sums to the counters, so a reader sees either both or
--- neither. A writer's uncommitted entries are invisible to it, and a writer
--- never touches the rows it deletes, so neither waits for the other. Only a
--- fold or a rebuild locks counter cells. A fold that finds another fold or a
--- rebuild running returns 0 at once: the next tick folds what it left. A
--- decrement of a missing cell creates it with a negative count; a cell goes
--- missing only through drift outside these functions, which a rebuild
--- repairs.
+-- time however long the log is. It moves more than max_entries only when
+-- entries with ids below the batch's highest commit after it read that id.
+-- One statement deletes the entries it takes and adds their sums to the
+-- counters, so a reader sees either both or neither. A writer's uncommitted
+-- entries are invisible to it, and a writer never touches the rows it
+-- deletes, so neither waits for the other. Only a fold or a rebuild locks
+-- counter cells. A fold that finds another fold or a rebuild running returns
+-- 0 at once: the next tick folds what it left. A decrement of a missing cell
+-- creates it with a negative count; a cell goes missing only through drift
+-- outside these functions, which a rebuild repairs.
 CREATE OR REPLACE FUNCTION fold_ingestion_log_state_object_type_counts_log(max_entries INT)
 RETURNS BIGINT AS $$
 DECLARE
+    cutoff BIGINT;
     folded BIGINT;
 BEGIN
     IF NOT pg_try_advisory_xact_lock(hashtext('ingestion_log_state_object_type_counts_log'), 0) THEN
@@ -120,14 +122,19 @@ BEGIN
     -- take longer than a tick.
     PERFORM set_config('synchronous_commit', 'off', true);
 
+    -- A range delete, not a join with the batch: a join plan cached while the
+    -- log was almost empty takes quadratic time on the next burst.
+    SELECT MAX(id) INTO cutoff
+    FROM (
+        SELECT id
+        FROM ingestion_log_state_object_type_counts_log
+        ORDER BY id
+        LIMIT max_entries
+    ) oldest;
+
     WITH taken AS (
         DELETE FROM ingestion_log_state_object_type_counts_log
-        WHERE id IN (
-            SELECT id
-            FROM ingestion_log_state_object_type_counts_log
-            ORDER BY id
-            LIMIT max_entries
-        )
+        WHERE id <= cutoff
         RETURNING state, object_type, delta
     ), sums AS (
         SELECT state, object_type, SUM(delta) AS delta, COUNT(*) AS entries
@@ -201,6 +208,15 @@ SELECT rebuild_ingestion_log_state_object_type_counts();
 -- the table were gone. The counters miss that writer's change until the next
 -- rebuild recounts them, at the latest the rebuild that ends a later Up; its
 -- log entry stays behind until then.
+--
+-- FIXME: a Down that runs during ingest can leave the counters wrong, until
+-- the next rebuild recounts them:
+--   - Double count: the restored rebuild does not take the advisory lock. A
+--     fold that starts during the recount waits for the counter table, then
+--     adds entries that the recount already counted.
+--   - Missed writes: until this Down commits, writers still append to the
+--     log. The counters miss every write that commits after the recount takes
+--     its snapshot, not only the writer described above.
 
 -- For the recount, as in the Up.
 SET LOCAL statement_timeout = '30min';

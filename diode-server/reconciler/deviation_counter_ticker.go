@@ -1,7 +1,6 @@
 package reconciler
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -11,7 +10,7 @@ import (
 	"github.com/netboxlabs/diode/diode-server/reconciler/ops"
 )
 
-// FoldFunc moves at most maxEntries of the oldest deviation counter log
+// FoldFunc moves about maxEntries of the oldest deviation counter log
 // entries into the counters, in one transaction inside Postgres, and returns
 // how many entries it moved.
 type FoldFunc func(ctx context.Context, maxEntries int32) (int64, error)
@@ -76,7 +75,7 @@ func (t *DeviationCounterTicker) Stop() error {
 }
 
 // RunDeviationCounterTicker folds the counter log every interval until ctx is
-// done; a zero interval means one second. A tick folds batches of at most
+// done. The interval must be positive. A tick folds batches of about
 // foldBatchSize entries until one comes back short or the interval has
 // passed; each batch commits on its own. Every tick is passed to record once.
 // A tick that fails or takes longer than interval is logged as an error. Ticks
@@ -88,7 +87,6 @@ func (t *DeviationCounterTicker) Stop() error {
 // themselves. Such ticks are neither recorded nor logged as errors; a warning
 // marks when skipping starts and an info line when it stops.
 func RunDeviationCounterTicker(ctx context.Context, logger *slog.Logger, interval time.Duration, fold FoldFunc, record RecordTickFunc) {
-	interval = cmp.Or(interval, time.Second)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	l := &foldLoop{logger: logger, interval: interval, fold: fold, record: record}
@@ -153,7 +151,8 @@ func (l *foldLoop) foldBatch(ctx context.Context) (int64, error) {
 }
 
 // skipped reports whether the tick found no counter log, and logs when
-// skipping starts and when it stops.
+// skipping starts and when it stops. Only a fold that succeeds shows that the
+// database has the log.
 func (l *foldLoop) skipped(err error) bool {
 	if errors.Is(err, ops.ErrNoCounterLog) {
 		if !l.skipping {
@@ -162,7 +161,7 @@ func (l *foldLoop) skipped(err error) bool {
 		}
 		return true
 	}
-	if l.skipping {
+	if l.skipping && err == nil {
 		l.logger.Info("the database has a deviation counter log now; folding it on every tick")
 		l.skipping = false
 	}
