@@ -660,3 +660,79 @@ func TestBulkPlanErrorBodyIsStored(t *testing.T) {
 		}
 	}
 }
+
+// The auth service registers every client with the client_secret_post method, and
+// Hydra rejects a client_secret_basic request with 401 invalid_client. The token
+// request must therefore carry the credentials in the form body, not in an
+// Authorization header.
+func TestTokenRequestUsesClientSecretPost(t *testing.T) {
+	cleanUpEnvVars()
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug, AddSource: false}))
+
+	const (
+		clientID      = "diode-to-netbox"
+		clientSecret  = "test-secret"
+		expectedToken = "mocked-token"
+	)
+
+	var basicAttempts, formAttempts int
+	mux := http.NewServeMux()
+	mux.HandleFunc("/diode/auth/token", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			basicAttempts++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error":             "invalid_client",
+				"error_description": "The OAuth 2.0 Client supports client authentication method 'client_secret_post', but method 'client_secret_basic' was requested.",
+			})
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "invalid form", http.StatusBadRequest)
+			return
+		}
+		if r.PostForm.Get("client_id") != clientID || r.PostForm.Get("client_secret") != clientSecret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		formAttempts++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": expectedToken,
+			"token_type":   "Bearer",
+			"expires_in":   3600,
+		})
+	})
+	api := http.NewServeMux()
+	api.HandleFunc("/api/diode/default-branch/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != fmt.Sprintf("Bearer %s", expectedToken) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"branch": {"id": "abc123", "name": "dev-branch"}}`))
+	})
+	tokenServer := httptest.NewServer(mux)
+	defer tokenServer.Close()
+	apiServer := httptest.NewServer(api)
+	defer apiServer.Close()
+
+	client, err := netboxdiodeplugin.NewClient(netboxdiodeplugin.ClientOptions{
+		Logger:            logger,
+		BaseURL:           apiServer.URL + "/api/diode",
+		ClientID:          clientID,
+		ClientSecret:      clientSecret,
+		TokenURL:          tokenServer.URL + "/diode/auth/token",
+		RateLimitRPS:      20,
+		RateLimitBurstRPS: 1,
+		MaxRetries:        1,
+	})
+	require.NoError(t, err)
+
+	branch, err := client.GetDefaultBranch(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, &netboxdiodeplugin.Branch{ID: "abc123", Name: "dev-branch"}, branch)
+	assert.Equal(t, 0, basicAttempts, "token request must not use client_secret_basic")
+	assert.Equal(t, 1, formAttempts, "token request must send credentials in the form body")
+}

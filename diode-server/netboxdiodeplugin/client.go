@@ -244,6 +244,9 @@ func NewClient(options ClientOptions) (*Client, error) {
 		TokenURL:       t.String(),
 		Scopes:         []string{authutil.ScopeNetBoxRead, authutil.ScopeNetBoxWrite},
 		EndpointParams: options.TokenEndpointParams,
+		// Clients are registered with client_secret_post, and the token endpoint
+		// rejects client_secret_basic requests, so send the credentials in the form.
+		AuthStyle: oauth2.AuthStyleInParams,
 	}
 
 	oauthTransport := &oauth2.Transport{
